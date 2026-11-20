@@ -186,9 +186,9 @@ $typeLabels = ['in' => 'Entrada', 'out' => 'Salida', 'adjustment' => 'Ajuste'];
                                     <span class="trace-mov-date trace-mov-dates">
                                         <?php foreach ($traceLines as $td):
                                             $tdLabel = (string)($td['label'] ?? '');
-                                            $tdIsUpload = ($tdLabel === 'Subida factura');
+                                            $tdIsConfirm = ($tdLabel === 'Confirmación / ingreso');
                                             ?>
-                                            <span class="trace-mov-date-line<?php echo $tdIsUpload ? ' is-invoice-upload' : ''; ?>" title="<?php echo htmlspecialchars($tdLabel); ?>">
+                                            <span class="trace-mov-date-line<?php echo $tdIsConfirm ? ' is-invoice-confirm' : ''; ?>" title="<?php echo htmlspecialchars($tdLabel); ?>">
                                                 <strong><?php echo htmlspecialchars($tdLabel); ?>:</strong>
                                                 <?php echo htmlspecialchars((string)($td['value'] ?? '')); ?>
                                             </span>

@@ -196,6 +196,10 @@ final class CashClosingExcelBuilder
                 $label = $code !== '' ? ($code . ' · ' . $name) : $name;
                 $unit = round((float)($it['unit_price'] ?? 0), 2);
                 $lineTot = round((float)($it['line_total'] ?? 0), 2);
+                $customerName = trim((string)($sale['customer_name'] ?? ''));
+                if ($customerName === '') {
+                    $customerName = 'Público general';
+                }
                 $rows[] = [
                     // Mantener juntos bajo la venta (mismo sort + seq).
                     'sort' => $saleSort,
@@ -205,9 +209,10 @@ final class CashClosingExcelBuilder
                         self::fmtDt($sale['sale_date'] ?? null),
                         (string)($sale['user_name'] ?? ''),
                         (string)($sale['invoice_number'] ?? ('#' . $sid)) . ' · ' . $label,
-                        $qtyStr . '× @ ' . number_format($unit, 2, ',', '.'),
+                        // Cliente repetido con @ = misma venta; cant×precio va en Desglose.
+                        '@ ' . $customerName,
                         '—',
-                        'Ítem ' . $itemIdx,
+                        'Ítem ' . $itemIdx . ' · ' . $qtyStr . '× @ ' . number_format($unit, 2, ',', '.'),
                         '—',
                         ['v' => $lineTot, 't' => 'currency'],
                         'Desglose venta',
@@ -241,6 +246,10 @@ final class CashClosingExcelBuilder
                 }
             }
 
+            // No exportar abonos revertidos ni sus líneas de reverso.
+            if (!empty($m['_hide_reversed_pair']) || $rt === 'sale_payment_reverse') {
+                continue;
+            }
             $method = (string)($m['payment_method'] ?? '');
             $methodLabel = $method !== ''
                 ? PaymentMethodCatalog::label($method, $db)

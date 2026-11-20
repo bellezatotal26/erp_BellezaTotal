@@ -4808,13 +4808,13 @@ body.dark-mode .invoice-shell-footer {
     color: var(--color-text-secondary);
     margin-right: 4px;
 }
-.trace-mov-date-line.is-invoice-upload,
-.trace-date-upload {
+.trace-mov-date-line.is-invoice-confirm,
+.trace-date-confirm {
     color: #047857;
     font-weight: 700;
 }
-.trace-mov-date-line.is-invoice-upload strong,
-.trace-date-upload strong {
+.trace-mov-date-line.is-invoice-confirm strong,
+.trace-date-confirm strong {
     color: #059669;
 }
 .trace-mov-origin {

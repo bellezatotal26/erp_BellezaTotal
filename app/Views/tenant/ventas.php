@@ -403,7 +403,9 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
             <?php endif; endforeach; ?>
             <div class="form-group" style="margin:0;min-width:200px;flex:1;">
                 <label>Buscar</label>
-                <input class="form-control" type="search" name="q" value="<?php echo htmlspecialchars($filters['q']); ?>" placeholder="Factura, cliente o documento..." title="Buscar ventas">
+                <input class="form-control" type="search" name="q" value="<?php echo htmlspecialchars($filters['q']); ?>"
+                       placeholder="Facturas o cliente… use comas para varias"
+                       title="Puede buscar varias referencias separadas por coma. Ej: FAC-20261111-043C, FAC-20261112-1A2B">
             </div>
             <div class="form-group" style="margin:0;min-width:180px;">
                 <label>Cliente</label>
@@ -433,6 +435,8 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
                 <select class="form-control" name="status">
                     <option value="">Todos</option>
                     <option value="paid" <?php echo $filters['status']==='paid'?'selected':''; ?>>Pagado</option>
+                    <option value="credit_all" <?php echo $filters['status']==='credit_all'?'selected':''; ?>>Todas a crédito</option>
+                    <option value="credit_paid" <?php echo $filters['status']==='credit_paid'?'selected':''; ?>>Venta a crédito Pagado</option>
                     <option value="partial" <?php echo $filters['status']==='partial'?'selected':''; ?>>Parcial</option>
                     <option value="pending" <?php echo $filters['status']==='pending'?'selected':''; ?>>Pendiente</option>
                 </select>
@@ -557,7 +561,7 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
                             <?php endif; ?>
                             <?php if ($canAbonar): ?>
                                 <button type="button"
-                                    onclick="openPaymentModal(<?php echo (int)$sale['id']; ?>,<?php echo (float)$saleTot; ?>,<?php echo (float)$paidAmt; ?>,<?php echo (float)$ncTot; ?>)"
+                                    onclick="openPaymentModal(<?php echo (int)$sale['id']; ?>,<?php echo (float)$saleTot; ?>,<?php echo (float)$paidAmt; ?>,<?php echo (float)$ncTot; ?>, '<?php echo htmlspecialchars((string)($sale['invoice_number'] ?? ''), ENT_QUOTES); ?>')"
                                     class="btn btn-sm btn-success" title="Registrar abono · pendiente <?php echo htmlspecialchars(fmtV($balanceDue, $currency)); ?>">
                                     Abonar
                                 </button>
@@ -802,22 +806,6 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
     </div>
 </div>
 
-<!-- Modal Abono -->
-<div id="paymentModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content neumorphic" style="max-width:400px;">
-        <div class="modal-header"><h3>Registrar Abono</h3><button onclick="document.getElementById('paymentModal').style.display='none'" class="modal-close">&times;</button></div>
-        <form method="POST" action="<?php echo $viewInstance->route('app/ventas'); ?>?action=payment" data-ajax="true">
-            <?php echo \SoftNova\Core\csrf_field(); ?>
-            <input type="hidden" name="sale_id" id="paySaleId">
-            <p id="payInfo" style="margin-bottom:10px;"></p>
-            <div class="form-group"><label>Monto * <span class="field-tip" data-tip="Cantidad que el cliente abona ahora. No puede superar el saldo pendiente (total − notas de crédito − abonos previos).">?</span></label><input type="text" name="amount" id="payAmount" class="form-control money-input" data-money="1" inputmode="decimal" required placeholder="0"></div>
-            <div class="form-group"><label>Método <span class="field-tip" data-tip="Medio de pago de este abono.">?</span></label><select name="payment_method" class="form-control" data-custom-other="payment_method"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></select></div>
-            <div class="form-group"><label>Notas <span class="field-tip" data-tip="Referencia del abono (número de transferencia, recibo, etc.).">?</span></label><input type="text" name="notes" class="form-control" placeholder="Abono"></div>
-            <div class="modal-footer"><button type="button" class="btn btn-secondary" onclick="document.getElementById('paymentModal').style.display='none'">Cancelar</button><button type="submit" class="btn btn-success">Registrar Abono</button></div>
-        </form>
-    </div>
-</div>
-
 <!-- Modal editar medio de pago (simple o mixto) -->
 <div id="editPaymentMethodModal" class="modal-overlay" style="display:none;">
     <div class="modal-content neumorphic" style="max-width:520px;">
@@ -862,10 +850,51 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
 <template id="editPayMethodOptionsTpl"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></template>
 
 <!-- Modal Detalle -->
-<div id="saleDetailModal" class="modal-overlay" style="display:none;">
+<div id="saleDetailModal" class="modal-overlay" style="display:none;z-index:1400;">
     <div class="modal-content neumorphic" style="max-width:650px;max-height:85vh;overflow-y:auto;">
         <div class="modal-header"><h3>Detalle de Venta</h3><button onclick="document.getElementById('saleDetailModal').style.display='none'" class="modal-close">&times;</button></div>
         <div class="modal-body" id="saleDetailContent"></div>
+    </div>
+</div>
+
+<!-- Abono / reverso DESPUÉS del detalle (DOM + z-index) para no quedar detrás -->
+<div id="paymentModal" class="modal-overlay" style="display:none;z-index:1450;">
+    <div class="modal-content neumorphic" style="max-width:400px;">
+        <div class="modal-header"><h3>Registrar Abono</h3><button onclick="document.getElementById('paymentModal').style.display='none'" class="modal-close">&times;</button></div>
+        <form method="POST" action="<?php echo $viewInstance->route('app/ventas'); ?>?action=payment" data-ajax="true">
+            <?php echo \SoftNova\Core\csrf_field(); ?>
+            <input type="hidden" name="sale_id" id="paySaleId">
+            <p id="payInfo" style="margin-bottom:10px;"></p>
+            <div class="form-group"><label>Monto * <span class="field-tip" data-tip="Cantidad que el cliente abona ahora. No puede superar el saldo pendiente (total − notas de crédito − abonos previos). Confirme la factura antes de guardar.">?</span></label><input type="text" name="amount" id="payAmount" class="form-control money-input" data-money="1" inputmode="decimal" required placeholder="0"></div>
+            <div class="form-group"><label>Método <span class="field-tip" data-tip="Medio de pago de este abono.">?</span></label><select name="payment_method" class="form-control" data-custom-other="payment_method"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></select></div>
+            <div class="form-group"><label>Notas / referencia <span class="field-tip" data-tip="Referencia del abono (número de transferencia, recibo, etc.). No es el monto.">?</span></label><input type="text" name="notes" class="form-control" placeholder="Ej: transferencia #123"></div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" onclick="document.getElementById('paymentModal').style.display='none'">Cancelar</button><button type="submit" class="btn btn-success">Registrar Abono</button></div>
+        </form>
+    </div>
+</div>
+
+<div id="reversePaymentModal" class="modal-overlay" style="display:none;z-index:1460;">
+    <div class="modal-content neumorphic" style="max-width:420px;">
+        <div class="modal-header">
+            <h3>Revertir abono</h3>
+            <button type="button" class="modal-close" onclick="document.getElementById('reversePaymentModal').style.display='none'">&times;</button>
+        </div>
+        <form method="POST" action="<?php echo $ventasBase; ?>?action=reverse_payment" data-ajax="true" id="reversePaymentForm">
+            <?php echo \SoftNova\Core\csrf_field(); ?>
+            <input type="hidden" name="payment_id" id="reversePayId" value="">
+            <p id="reversePayInfo" style="margin-bottom:10px;font-size:13px;"></p>
+            <div class="form-group">
+                <label>Motivo * <span class="field-tip" data-tip="Explique por qué se revierte (error de factura, monto equivocado, etc.). Queda en auditoría.">?</span></label>
+                <textarea name="reason" id="reversePayReason" class="form-control" rows="3" maxlength="240" required placeholder="Ej: Abono cargado a la factura equivocada"></textarea>
+            </div>
+            <p style="font-size:12px;color:var(--color-text-secondary);margin:0 0 10px;">
+                Se anula el pago, se reabre el saldo de la venta y se ajustan contabilidad / cajón (si fue efectivo).
+            </p>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('reversePaymentModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn btn-danger">Confirmar reversión</button>
+            </div>
+        </form>
     </div>
 </div>
 

@@ -169,6 +169,7 @@ class ReceivableService
              LEFT JOIN (
                 SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
                 FROM sale_payments
+                WHERE COALESCE(status, 'active') = 'active'
                 GROUP BY sale_id
              ) p ON p.sale_id = s.id
              {$cnJoin}
@@ -201,7 +202,9 @@ class ReceivableService
                 FROM sales s
                 LEFT JOIN (
                     SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
-                    FROM sale_payments GROUP BY sale_id
+                    FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
+                    GROUP BY sale_id
                 ) p ON p.sale_id = s.id
                 {$cnJoin}
                 LEFT JOIN receivables r ON r.sale_id = s.id AND r.status != 'cancelled'
@@ -241,7 +244,9 @@ class ReceivableService
                 FROM sales s
                 LEFT JOIN (
                     SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
-                    FROM sale_payments GROUP BY sale_id
+                    FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
+                    GROUP BY sale_id
                 ) p ON p.sale_id = s.id
                 {$cnJoin}
                 LEFT JOIN receivables r ON r.sale_id = s.id AND r.status != 'cancelled'
@@ -278,7 +283,7 @@ class ReceivableService
         // Crear fila mínima si no existe
         $sale = $this->query(
             "SELECT id, invoice_number, customer_id, total,
-                    COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id), 0) paid
+                    COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id AND COALESCE(status,'active')='active'), 0) paid
              FROM sales s WHERE id = ?",
             [$saleId]
         )->fetch();
@@ -321,6 +326,7 @@ class ReceivableService
              LEFT JOIN (
                 SELECT sale_id, MAX(payment_date) as last_payment_at
                 FROM sale_payments
+                WHERE COALESCE(status, 'active') = 'active'
                 GROUP BY sale_id
              ) p ON p.sale_id = s.id
              WHERE s.payment_status = 'paid'
@@ -344,6 +350,7 @@ class ReceivableService
              LEFT JOIN (
                 SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
                 FROM sale_payments
+                WHERE COALESCE(status, 'active') = 'active'
                 GROUP BY sale_id
              ) p ON p.sale_id = s.id
              {$cnJoin}

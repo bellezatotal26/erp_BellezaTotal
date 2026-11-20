@@ -22,6 +22,10 @@ $marginMaxFilter = $marginMaxFilter ?? null;
 $catalogStatuses = $catalogStatuses ?? [];
 $mlOAuthRedirect = $mlOAuthRedirect ?? '';
 $filters = $filters ?? ['q' => '', 'sort' => 'name', 'dir' => 'asc', 'query' => []];
+$stagnationFilter = $stagnationFilter ?? ['mode' => '', 'from' => '', 'days' => 0];
+$stagMode = (string)($stagnationFilter['mode'] ?? '');
+$stagFrom = (string)($stagnationFilter['from'] ?? '');
+$stagDays = (int)($stagnationFilter['days'] ?? 0);
 $canCreateProduct = \SoftNova\Core\TenantMiddleware::canDo('create', 'inventario');
 $canEditProduct = \SoftNova\Core\TenantMiddleware::canDo('edit', 'inventario');
 $openIntegrations = (string)($_GET['integrations'] ?? '') === '1' || (string)($_GET['catalog'] ?? '') !== '';
@@ -288,7 +292,27 @@ $exportCountQuery = http_build_query(array_merge(['action' => 'export_count'], $
                 <option value="out" <?php echo $stockFilter === 'out' ? 'selected' : ''; ?>>Agotado</option>
             </select>
         </div>
-        <details class="inv-more-filters" <?php echo (($typeFilter ?? '') !== '' || ($channelFilter ?? '') !== '' || ($locationFilter ?? '') !== '') ? 'open' : ''; ?>>
+        <div class="form-group" style="margin:0;">
+            <label style="font-size:12px;" title="Productos con stock que no se han movido o vendido según el criterio elegido">Sin movimiento</label>
+            <select name="stagnation" id="invStagnationMode" class="form-control" style="width:auto;" onchange="invSyncStagnationFields()">
+                <option value="" <?php echo $stagMode === '' ? 'selected' : ''; ?>>Cualquiera</option>
+                <option value="no_move_since" <?php echo $stagMode === 'no_move_since' ? 'selected' : ''; ?>>Sin ventas desde fecha</option>
+                <option value="no_sale_days" <?php echo $stagMode === 'no_sale_days' ? 'selected' : ''; ?>>Sin ventas hace N días</option>
+                <option value="no_move_since_inbound" <?php echo $stagMode === 'no_move_since_inbound' ? 'selected' : ''; ?>>Sin movimiento desde último ingreso</option>
+            </select>
+        </div>
+        <div class="form-group" id="invStagFromWrap" style="margin:0;<?php echo $stagMode === 'no_move_since' ? '' : 'display:none;'; ?>">
+            <label style="font-size:12px;">Sin venta desde</label>
+            <input type="date" name="stagnation_from" id="invStagnationFrom" class="form-control" style="width:auto;"
+                   value="<?php echo htmlspecialchars($stagFrom); ?>" title="Productos sin ventas desde esta fecha (inclusive)">
+        </div>
+        <div class="form-group" id="invStagDaysWrap" style="margin:0;<?php echo $stagMode === 'no_sale_days' ? '' : 'display:none;'; ?>">
+            <label style="font-size:12px;">Días sin venta</label>
+            <input type="number" name="stagnation_days" id="invStagnationDays" class="form-control" style="width:100px;"
+                   min="1" max="3650" placeholder="Ej: 30"
+                   value="<?php echo $stagDays > 0 ? (int)$stagDays : ''; ?>">
+        </div>
+        <details class="inv-more-filters" <?php echo (($typeFilter ?? '') !== '' || ($channelFilter ?? '') !== '' || ($locationFilter ?? '') !== '' || $stagMode !== '') ? 'open' : ''; ?>>
             <summary class="btn btn-secondary">Más filtros</summary>
             <div class="inv-more-filters-panel">
                 <div class="form-group" style="margin:0;">
@@ -396,7 +420,7 @@ $exportCountQuery = http_build_query(array_merge(['action' => 'export_count'], $
 <div class="inv-products-grid">
     <?php if (empty($products)): ?>
         <div class="card neumorphic" style="text-align:center;padding:40px;grid-column:1/-1;">
-            <?php $hasFilters = ($filters['q'] ?? '') !== '' || $typeFilter !== '' || ($statusFilter ?? '') !== '' || (int)$categoryFilter > 0 || $stockFilter !== ''; ?>
+            <?php $hasFilters = ($filters['q'] ?? '') !== '' || $typeFilter !== '' || ($statusFilter ?? '') !== '' || (int)$categoryFilter > 0 || $stockFilter !== '' || $stagMode !== ''; ?>
             <p style="color:var(--color-text-secondary);"><?php echo $hasFilters ? 'No hay ítems con esos filtros' : 'No hay ítems registrados'; ?></p>
         </div>
     <?php else: ?>

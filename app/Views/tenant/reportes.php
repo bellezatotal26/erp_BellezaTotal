@@ -13,6 +13,7 @@ $salesByMonth = $salesByMonth ?? [];
 $salesByDay = $salesByDay ?? [];
 $topProducts = $topProducts ?? [];
 $profitability = $profitability ?? [];
+$productSalesMovements = $productSalesMovements ?? [];
 $salesByCategory = $salesByCategory ?? [];
 $topCustomers = $topCustomers ?? [];
 $paymentMethods = $paymentMethods ?? [];
@@ -369,6 +370,68 @@ if (!function_exists('rptChartTypeSelect')) {
     </div>
 </div>
 
+<div class="card neumorphic" style="margin-bottom:22px;" id="rptProductSalesCard">
+    <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div>
+            <h3 style="margin:0;">Movimientos de productos vendidos</h3>
+            <p style="margin:4px 0 0;font-size:12px;color:var(--color-text-secondary);">Cantidad vendida por producto en el rango de fechas (busca por nombre, SKU o EAN).</p>
+        </div>
+        <span id="rptPsMeta" style="font-size:12px;color:var(--color-text-secondary);"></span>
+    </div>
+    <div class="card-body">
+        <form id="rptPsForm" style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+            <div class="form-group" style="margin:0;flex:1;min-width:180px;">
+                <label style="font-size:12px;">Buscar producto</label>
+                <input type="search" id="rptPsQ" class="form-control" placeholder="Nombre, SKU o EAN..." autocomplete="off">
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:12px;">Desde</label>
+                <input type="date" id="rptPsFrom" class="form-control" style="width:150px;" value="<?php echo htmlspecialchars($dateFrom); ?>">
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:12px;">Hasta</label>
+                <input type="date" id="rptPsTo" class="form-control" style="width:150px;" value="<?php echo htmlspecialchars($dateTo); ?>">
+            </div>
+            <button type="submit" class="btn btn-primary">Filtrar</button>
+            <button type="button" class="btn btn-secondary" id="rptPsClear">Limpiar</button>
+            <button type="button" class="btn btn-secondary" id="rptPsExcel" title="Exportar listado filtrado a Excel">Excel</button>
+            <button type="button" class="btn btn-secondary" id="rptPsPdf" title="Exportar listado filtrado a PDF">PDF</button>
+        </form>
+        <div class="table-container" style="max-height:420px;overflow:auto;">
+            <table id="rptPsTable">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th class="rpt-ps-sortable" data-sort="code" title="Ordenar por SKU">SKU <span class="rpt-ps-ind"></span></th>
+                        <th class="rpt-ps-sortable" data-sort="ean" title="Ordenar por EAN">EAN <span class="rpt-ps-ind"></span></th>
+                        <th class="rpt-ps-sortable" data-sort="name" title="Ordenar por producto">Producto <span class="rpt-ps-ind"></span></th>
+                        <th class="rpt-ps-sortable is-active is-desc" data-sort="qty" title="Ordenar por unidades">Unid. vendidas <span class="rpt-ps-ind">▼</span></th>
+                        <th class="rpt-ps-sortable" data-sort="sales" title="Ordenar por ventas">Ventas <span class="rpt-ps-ind"></span></th>
+                        <th class="rpt-ps-sortable" data-sort="tickets" title="Ordenar por nº de ventas">Nº ventas <span class="rpt-ps-ind"></span></th>
+                    </tr>
+                </thead>
+                <tbody id="rptPsBody">
+                <?php if (empty($productSalesMovements)): ?>
+                    <tr class="rpt-ps-empty"><td colspan="7"><p class="rpt-empty">Sin ventas en el periodo</p></td></tr>
+                <?php else: ?>
+                    <?php foreach ($productSalesMovements as $i => $p): ?>
+                        <tr>
+                            <td><?php echo $i + 1; ?></td>
+                            <td style="font-size:12px;color:var(--color-text-secondary);"><?php echo htmlspecialchars((string)($p['code'] ?? '') ?: '—'); ?></td>
+                            <td style="font-size:12px;color:var(--color-text-secondary);"><?php echo htmlspecialchars((string)($p['ean'] ?? '') ?: '—'); ?></td>
+                            <td><?php echo htmlspecialchars((string)($p['name'] ?? '')); ?></td>
+                            <td><span class="badge badge-success"><?php echo (int)$p['total_qty']; ?></span></td>
+                            <td><?php echo fmtR((float)$p['total_sales'], $currency); ?></td>
+                            <td><?php echo (int)($p['sale_count'] ?? 0); ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
 <?php if ($reportsFull && !empty($topCustomers)): ?>
 <div class="reports-section-title">Clientes</div>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:20px;margin-bottom:22px;">
@@ -695,6 +758,32 @@ if (!function_exists('rptChartTypeSelect')) {
     padding-top: 10px;
 }
 .rpt-empty { text-align: center; color: var(--color-text-secondary); padding: 18px; margin: 0; font-size: 13px; }
+#rptPsTable thead th {
+    color: #ffffff !important;
+}
+#rptPsTable th.rpt-ps-sortable {
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    color: #ffffff !important;
+}
+#rptPsTable th.rpt-ps-sortable:hover {
+    color: #ffffff !important;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    opacity: 1;
+}
+#rptPsTable th.rpt-ps-sortable.is-active {
+    color: #ffffff !important;
+    font-weight: 700;
+}
+#rptPsTable th.rpt-ps-sortable .rpt-ps-ind {
+    display: inline-block;
+    min-width: 12px;
+    font-size: 10px;
+    opacity: .95;
+    color: #A7F3D0 !important;
+}
 </style>
 
 <script>
@@ -724,6 +813,178 @@ function rptPreset(key) {
     to.value = end;
     from.closest('form').submit();
 }
+
+(function() {
+    var form = document.getElementById('rptPsForm');
+    var body = document.getElementById('rptPsBody');
+    var meta = document.getElementById('rptPsMeta');
+    var table = document.getElementById('rptPsTable');
+    if (!form || !body) return;
+
+    var base = <?php echo json_encode($reportBase); ?>;
+    var currency = <?php echo json_encode([
+        'symbol' => $currency['symbol'] ?? '$',
+        'decimals' => (int)($currency['decimals'] ?? 2),
+        'decimal' => $currency['decimal'] ?? ',',
+        'thousands' => $currency['thousands'] ?? '.',
+    ]); ?>;
+    var defaultFrom = <?php echo json_encode($dateFrom); ?>;
+    var defaultTo = <?php echo json_encode($dateTo); ?>;
+    var sortState = { sort: 'qty', dir: 'desc' };
+    var timer = null;
+    var abortCtrl = null;
+
+    function fmtMoney(n) {
+        var parts = Number(n || 0).toFixed(currency.decimals).split('.');
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, currency.thousands);
+        return currency.symbol + ' ' + parts.join(currency.decimal);
+    }
+
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function filterParams() {
+        var qEl = document.getElementById('rptPsQ');
+        var fromEl = document.getElementById('rptPsFrom');
+        var toEl = document.getElementById('rptPsTo');
+        return {
+            q: (qEl && qEl.value || '').trim(),
+            from: (fromEl && fromEl.value) || defaultFrom,
+            to: (toEl && toEl.value) || defaultTo,
+            sort: sortState.sort,
+            dir: sortState.dir
+        };
+    }
+
+    function qs(params) {
+        return 'from=' + encodeURIComponent(params.from)
+            + '&to=' + encodeURIComponent(params.to)
+            + '&q=' + encodeURIComponent(params.q)
+            + '&sort=' + encodeURIComponent(params.sort)
+            + '&dir=' + encodeURIComponent(params.dir);
+    }
+
+    function syncSortHeaders() {
+        if (!table) return;
+        table.querySelectorAll('th.rpt-ps-sortable').forEach(function(th) {
+            var key = th.getAttribute('data-sort');
+            var ind = th.querySelector('.rpt-ps-ind');
+            var active = key === sortState.sort;
+            th.classList.toggle('is-active', active);
+            th.classList.toggle('is-asc', active && sortState.dir === 'asc');
+            th.classList.toggle('is-desc', active && sortState.dir === 'desc');
+            if (ind) ind.textContent = active ? (sortState.dir === 'asc' ? '▲' : '▼') : '';
+        });
+    }
+
+    function render(rows, from, to) {
+        if (!rows || !rows.length) {
+            body.innerHTML = '<tr class="rpt-ps-empty"><td colspan="7"><p class="rpt-empty">Sin ventas para el filtro indicado</p></td></tr>';
+            if (meta) meta.textContent = '0 productos · ' + from + ' → ' + to;
+            return;
+        }
+        var html = '';
+        rows.forEach(function(p, i) {
+            html += '<tr>'
+                + '<td>' + (i + 1) + '</td>'
+                + '<td style="font-size:12px;color:var(--color-text-secondary);">' + esc(p.code || '—') + '</td>'
+                + '<td style="font-size:12px;color:var(--color-text-secondary);">' + esc(p.ean || '—') + '</td>'
+                + '<td>' + esc(p.name || '') + '</td>'
+                + '<td><span class="badge badge-success">' + Math.round(Number(p.total_qty || 0)) + '</span></td>'
+                + '<td>' + fmtMoney(p.total_sales) + '</td>'
+                + '<td>' + Number(p.sale_count || 0) + '</td>'
+                + '</tr>';
+        });
+        body.innerHTML = html;
+        if (meta) meta.textContent = rows.length + ' producto' + (rows.length === 1 ? '' : 's') + ' · ' + from + ' → ' + to;
+    }
+
+    function load() {
+        var p = filterParams();
+        syncSortHeaders();
+        if (meta) meta.textContent = 'Cargando…';
+        if (abortCtrl) abortCtrl.abort();
+        abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var url = base + '?action=product_sales&' + qs(p);
+        fetch(url, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+            signal: abortCtrl ? abortCtrl.signal : undefined
+        }).then(function(r) { return r.json(); }).then(function(data) {
+            if (!data || !data.success) {
+                body.innerHTML = '<tr><td colspan="7"><p class="rpt-empty">No se pudo cargar el listado</p></td></tr>';
+                if (meta) meta.textContent = '';
+                return;
+            }
+            if (data.sort) sortState.sort = data.sort;
+            if (data.dir) sortState.dir = data.dir;
+            syncSortHeaders();
+            render(data.rows || [], data.from || p.from, data.to || p.to);
+        }).catch(function(err) {
+            if (err && err.name === 'AbortError') return;
+            body.innerHTML = '<tr><td colspan="7"><p class="rpt-empty">Error de red al consultar</p></td></tr>';
+            if (meta) meta.textContent = '';
+        });
+    }
+
+    function exportFile(action) {
+        window.location.href = base + '?action=' + encodeURIComponent(action) + '&' + qs(filterParams());
+    }
+
+    form.addEventListener('submit', function(e) {
+        e.preventDefault();
+        load();
+    });
+
+    var qInput = document.getElementById('rptPsQ');
+    if (qInput) {
+        qInput.addEventListener('input', function() {
+            clearTimeout(timer);
+            timer = setTimeout(load, 350);
+        });
+    }
+
+    if (table) {
+        table.querySelectorAll('th.rpt-ps-sortable').forEach(function(th) {
+            th.addEventListener('click', function() {
+                var key = th.getAttribute('data-sort') || 'qty';
+                if (sortState.sort === key) {
+                    sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+                } else {
+                    sortState.sort = key;
+                    sortState.dir = (key === 'name' || key === 'code' || key === 'ean') ? 'asc' : 'desc';
+                }
+                load();
+            });
+        });
+    }
+
+    var clearBtn = document.getElementById('rptPsClear');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function() {
+            if (qInput) qInput.value = '';
+            var fromEl = document.getElementById('rptPsFrom');
+            var toEl = document.getElementById('rptPsTo');
+            if (fromEl) fromEl.value = defaultFrom;
+            if (toEl) toEl.value = defaultTo;
+            sortState = { sort: 'qty', dir: 'desc' };
+            load();
+        });
+    }
+
+    var excelBtn = document.getElementById('rptPsExcel');
+    if (excelBtn) excelBtn.addEventListener('click', function() { exportFile('product_sales_xlsx'); });
+    var pdfBtn = document.getElementById('rptPsPdf');
+    if (pdfBtn) pdfBtn.addEventListener('click', function() { exportFile('product_sales_pdf'); });
+
+    syncSortHeaders();
+    if (meta) {
+        meta.textContent = <?php echo (int)count($productSalesMovements); ?> + ' productos · ' + defaultFrom + ' → ' + defaultTo;
+    }
+})();
+
 (function() {
     var isDark = document.body.classList.contains('dark-mode');
     var gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';

@@ -22,6 +22,20 @@ class TenantReportesController extends TenantController
         $reportsFull = TenantMiddleware::hasFullReports();
         $action = (string)($this->request->get('action') ?? '');
 
+        if ($action === 'product_sales') {
+            $this->productSalesAjax();
+            return;
+        }
+        if ($action === 'product_sales_xlsx' || $action === 'product_sales_pdf') {
+            // Misma sección visible en reportes: exporta el listado filtrado (Excel/PDF).
+            if ($action === 'product_sales_xlsx') {
+                $this->exportProductSalesXlsx();
+            } else {
+                $this->exportProductSalesPdf();
+            }
+            return;
+        }
+
         if ($action === 'export' || $action === 'pdf') {
             if (!$this->canExportAnalytics()) {
                 $this->respond(
@@ -257,6 +271,7 @@ class TenantReportesController extends TenantController
             'salesByDay' => [],
             'topProducts' => [],
             'profitability' => [],
+            'productSalesMovements' => [],
             'salesByCategory' => [],
             'topCustomers' => [],
             'stockMovements' => [],
@@ -279,6 +294,260 @@ class TenantReportesController extends TenantController
             'inventoryByMonth' => [],
             'inventorySalesByMonth' => [],
         ];
+    }
+
+    /**
+     * Filtros compartidos del listado «Movimientos de productos vendidos».
+     *
+     * @return array{from:string,to:string,q:string,sort:string,dir:string}
+     */
+    private function productSalesFilterParams(): array
+    {
+        $defaultFrom = date('Y-m-d', strtotime('-30 days'));
+        $defaultTo = date('Y-m-d');
+        $from = $this->validDate((string)($_GET['from'] ?? ''), $defaultFrom);
+        $to = $this->validDate((string)($_GET['to'] ?? ''), $defaultTo);
+        if ($from > $to) {
+            [$from, $to] = [$to, $from];
+        }
+        $maxFrom = date('Y-m-d', strtotime($to . ' -' . self::MAX_RANGE_DAYS . ' days'));
+        if ($from < $maxFrom) {
+            $from = $maxFrom;
+        }
+        $q = trim((string)($_GET['q'] ?? ''));
+        if (mb_strlen($q) > 80) {
+            $q = mb_substr($q, 0, 80);
+        }
+        $sort = strtolower(trim((string)($_GET['sort'] ?? 'qty')));
+        if (!in_array($sort, ['qty', 'sales', 'name', 'code', 'ean', 'tickets'], true)) {
+            $sort = 'qty';
+        }
+        $dir = strtolower(trim((string)($_GET['dir'] ?? 'desc')));
+        $dir = $dir === 'asc' ? 'asc' : 'desc';
+
+        return ['from' => $from, 'to' => $to, 'q' => $q, 'sort' => $sort, 'dir' => $dir];
+    }
+
+    /**
+     * AJAX: cantidad vendida por producto en un rango de fechas (con buscador y orden).
+     */
+    private function productSalesAjax(): void
+    {
+        $f = $this->productSalesFilterParams();
+        $rows = $this->queryProductSalesMovements($f['from'], $f['to'], $f['q'], 100, $f['sort'], $f['dir']);
+        $this->json([
+            'success' => true,
+            'from' => $f['from'],
+            'to' => $f['to'],
+            'q' => $f['q'],
+            'sort' => $f['sort'],
+            'dir' => $f['dir'],
+            'rows' => $rows,
+            'count' => count($rows),
+        ]);
+    }
+
+    private function exportProductSalesXlsx(): void
+    {
+        $f = $this->productSalesFilterParams();
+        $rows = $this->queryProductSalesMovements($f['from'], $f['to'], $f['q'], 5000, $f['sort'], $f['dir']);
+        $xlsxRows = [];
+        foreach ($rows as $i => $r) {
+            $xlsxRows[] = [
+                $i + 1,
+                (string)($r['code'] ?? ''),
+                (string)($r['ean'] ?? ''),
+                (string)($r['name'] ?? ''),
+                ['v' => (float)$r['total_qty'], 't' => 'qty'],
+                ['v' => (float)$r['total_sales'], 't' => 'currency'],
+                (int)($r['sale_count'] ?? 0),
+            ];
+        }
+        try {
+            \SoftNova\Services\SimpleXlsxWriter::download(
+                'productos_vendidos_' . $f['from'] . '_' . $f['to'] . '.xlsx',
+                ['#', 'SKU', 'EAN', 'Producto', 'Unid. vendidas', 'Ventas', 'Nº ventas'],
+                $xlsxRows,
+                [0 => 'number', 4 => 'qty', 5 => 'currency', 6 => 'number']
+            );
+        } catch (\Throwable $e) {
+            error_log('Excel productos vendidos: ' . $e->getMessage());
+            $this->respond(false, 'No se pudo generar el Excel. Intente de nuevo.', '/app/reportes');
+        }
+    }
+
+    private function exportProductSalesPdf(): void
+    {
+        $f = $this->productSalesFilterParams();
+        $rows = $this->queryProductSalesMovements($f['from'], $f['to'], $f['q'], 5000, $f['sort'], $f['dir']);
+        $currency = $this->getCurrency();
+        $fmt = static function (float $a) use ($currency): string {
+            return ($currency['symbol'] ?? '$') . ' ' . number_format(
+                $a,
+                (int)($currency['decimals'] ?? 2),
+                (string)($currency['decimal'] ?? ','),
+                (string)($currency['thousands'] ?? '.')
+            );
+        };
+        $sortLabels = [
+            'qty' => 'Cantidad',
+            'sales' => 'Ventas',
+            'name' => 'Nombre',
+            'code' => 'SKU',
+            'ean' => 'EAN',
+            'tickets' => 'Nº ventas',
+        ];
+        $dirLabel = $f['dir'] === 'asc' ? 'ascendente' : 'descendente';
+        $period = date('d/m/Y', strtotime($f['from'])) . ' al ' . date('d/m/Y', strtotime($f['to']));
+        $subtitle = 'Periodo: ' . $period
+            . ' · Orden: ' . ($sortLabels[$f['sort']] ?? $f['sort']) . ' (' . $dirLabel . ')'
+            . ($f['q'] !== '' ? ' · Busqueda: ' . $f['q'] : '');
+
+        $pdfRows = [];
+        $sumQty = 0.0;
+        $sumSales = 0.0;
+        foreach ($rows as $i => $r) {
+            $qty = (float)$r['total_qty'];
+            $sales = (float)$r['total_sales'];
+            $sumQty += $qty;
+            $sumSales += $sales;
+            $pdfRows[] = [
+                'cells' => [
+                    (string)($i + 1),
+                    (string)($r['code'] ?? '') !== '' ? (string)$r['code'] : '—',
+                    (string)($r['ean'] ?? '') !== '' ? (string)$r['ean'] : '—',
+                    (string)($r['name'] ?? ''),
+                    (string)(int)$qty,
+                    $fmt($sales),
+                    (string)(int)($r['sale_count'] ?? 0),
+                ],
+            ];
+        }
+        if ($pdfRows !== []) {
+            $pdfRows[] = [
+                'style' => 'total',
+                'cells' => ['', '', '', 'TOTAL', (string)(int)$sumQty, $fmt($sumSales), ''],
+            ];
+        }
+
+        try {
+            $pdf = new PdfService($this->companySettings(), $currency);
+            $content = $pdf->generateConsignmentReport(
+                'Movimientos de productos vendidos',
+                $subtitle,
+                [
+                    ['label' => '#', 'align' => 'left'],
+                    ['label' => 'SKU', 'align' => 'left'],
+                    ['label' => 'EAN', 'align' => 'left'],
+                    ['label' => 'Producto', 'align' => 'left'],
+                    ['label' => 'Unid.', 'align' => 'right'],
+                    ['label' => 'Ventas', 'align' => 'right'],
+                    ['label' => 'Nº ventas', 'align' => 'right'],
+                ],
+                $pdfRows,
+                count($rows) . ' producto(s) · generado ' . date('d/m/Y H:i')
+            );
+            $pdf->download($content, 'productos_vendidos_' . $f['from'] . '_' . $f['to'] . '.pdf');
+        } catch (\Throwable $e) {
+            error_log('PDF productos vendidos: ' . $e->getMessage());
+            $this->respond(false, 'No se pudo generar el PDF. Intente de nuevo.', '/app/reportes');
+        }
+    }
+
+    /**
+     * Productos vendidos agrupados (misma lógica que «Más vendidos») con búsqueda y orden.
+     *
+     * @return list<array{name:string,code:string,ean:string,total_qty:int|float,total_sales:float,sale_count:int}>
+     */
+    private function queryProductSalesMovements(
+        string $from,
+        string $to,
+        string $q = '',
+        int $limit = 100,
+        string $sort = 'qty',
+        string $dir = 'desc'
+    ): array {
+        $limit = max(1, min(5000, $limit));
+        $dirSql = strtolower($dir) === 'asc' ? 'ASC' : 'DESC';
+        $orderMap = [
+            'qty' => "total_qty {$dirSql}, name ASC",
+            'sales' => "total_sales {$dirSql}, name ASC",
+            'name' => "name {$dirSql}",
+            'code' => "code {$dirSql}, name ASC",
+            'ean' => "ean {$dirSql}, name ASC",
+            'tickets' => "sale_count {$dirSql}, name ASC",
+        ];
+        $orderBy = $orderMap[$sort] ?? $orderMap['qty'];
+
+        $itemSubtotal = $this->saleItemSubtotalExpr();
+        $salesRange = $this->salesRangeSql('s');
+        $completed = $this->completedSalesSql('s');
+        $visibleItems = $this->columnExists('sale_items', 'document_hidden')
+            ? ' AND COALESCE(si.document_hidden, 0) = 0'
+            : '';
+        $itemKey = "COALESCE(CAST(si.product_id AS CHAR), CONCAT('n:', si.product_name))";
+        $itemName = "MAX(COALESCE(p.name, si.product_name, 'Producto'))";
+        $itemCode = $this->columnExists('products', 'code')
+            ? "MAX(COALESCE(NULLIF(p.code, ''), ''))"
+            : "MAX('')";
+        $itemEan = $this->columnExists('products', 'barcode')
+            ? "MAX(COALESCE(NULLIF(p.barcode, ''), ''))"
+            : "MAX('')";
+
+        $params = [$from, $to];
+        $searchSql = '';
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $parts = [
+                'COALESCE(p.name, si.product_name, \'\') LIKE ?',
+                'COALESCE(si.product_name, \'\') LIKE ?',
+            ];
+            $params[] = $like;
+            $params[] = $like;
+            if ($this->columnExists('products', 'code')) {
+                $parts[] = 'COALESCE(p.code, \'\') LIKE ?';
+                $params[] = $like;
+            }
+            if ($this->columnExists('products', 'barcode')) {
+                $parts[] = 'COALESCE(p.barcode, \'\') LIKE ?';
+                $params[] = $like;
+            }
+            $searchSql = ' AND (' . implode(' OR ', $parts) . ')';
+        }
+
+        return $this->tryBlock(
+            fn () => array_map(
+                static function (array $row): array {
+                    return [
+                        'name' => (string)($row['name'] ?? ''),
+                        'code' => (string)($row['code'] ?? ''),
+                        'ean' => (string)($row['ean'] ?? ''),
+                        'total_qty' => (float)($row['total_qty'] ?? 0),
+                        'total_sales' => (float)($row['total_sales'] ?? 0),
+                        'sale_count' => (int)($row['sale_count'] ?? 0),
+                    ];
+                },
+                $this->query(
+                    "SELECT {$itemName} AS name,
+                            {$itemCode} AS code,
+                            {$itemEan} AS ean,
+                            SUM(si.quantity) AS total_qty,
+                            SUM({$itemSubtotal}) AS total_sales,
+                            COUNT(DISTINCT s.id) AS sale_count
+                     FROM sale_items si
+                     LEFT JOIN products p ON si.product_id = p.id
+                     JOIN sales s ON si.sale_id = s.id
+                     WHERE {$completed} AND {$salesRange}{$visibleItems}{$searchSql}
+                     GROUP BY {$itemKey}
+                     HAVING SUM(si.quantity) > 0
+                     ORDER BY {$orderBy}
+                     LIMIT {$limit}",
+                    $params
+                )->fetchAll() ?: []
+            ),
+            [],
+            'productSalesMovements'
+        );
     }
 
     /**
@@ -761,6 +1030,8 @@ class TenantReportesController extends TenantController
             'profitability'
         );
 
+        $productSalesMovements = $this->queryProductSalesMovements($dateFrom, $dateTo, '', 50);
+
         $inventoryByMonth = [];
         $inventorySalesByMonth = [];
         if ($this->tableExists('stock_movements')) {
@@ -974,6 +1245,7 @@ class TenantReportesController extends TenantController
             'salesByDay' => $salesByDay,
             'topProducts' => $topProducts,
             'profitability' => $profitability,
+            'productSalesMovements' => $productSalesMovements,
             'salesByCategory' => $salesByCategory,
             'topCustomers' => $topCustomers,
             'stockMovements' => $stockMovements,

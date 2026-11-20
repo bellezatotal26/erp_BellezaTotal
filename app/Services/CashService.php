@@ -163,12 +163,17 @@ class CashService
                                SELECT SUM(sp.amount)
                                FROM sale_payments sp
                                WHERE sp.sale_id = s.id
+                                 AND COALESCE(sp.status, 'active') = 'active'
                                  AND COALESCE(sp.payment_method, '') IN ('cash', '')
                            ), CASE
                                WHEN COALESCE(s.payment_method, 'cash') IN ('cash', '')
                                     AND s.payment_status = 'paid'
                                     AND COALESCE(s.payment_terms, 'cash') = 'cash'
-                                    AND NOT EXISTS (SELECT 1 FROM sale_payments sp2 WHERE sp2.sale_id = s.id)
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM sale_payments sp2
+                                        WHERE sp2.sale_id = s.id
+                                          AND COALESCE(sp2.status, 'active') = 'active'
+                                    )
                                THEN s.total
                                ELSE 0
                            END) AS paid_cash
@@ -514,9 +519,187 @@ class CashService
         }
         return $ok;
     }
+
+    /**
+     * Ingreso de abono en cajón: caja abierta, o la última cerrada (recalcula arqueo).
+     * Si no hay ninguna sesión, no bloquea el abono (solo avisa).
+     *
+     * @return array{ok:bool,session_id:int,mode:string,message:string}
+     */
+    public function registerSalePaymentIncome(
+        float $amount,
+        string $description,
+        int $paymentId
+    ): array {
+        $amount = round(abs($amount), 2);
+        $paymentId = (int)$paymentId;
+        if ($amount <= 0.009 || $paymentId <= 0) {
+            return ['ok' => false, 'session_id' => 0, 'mode' => 'none', 'message' => 'Monto o abono inválido'];
+        }
+
+        $open = $this->getOpenSession();
+        if ($open) {
+            $sid = (int)$open['id'];
+            $ok = $this->registerMovement(
+                $amount,
+                $description,
+                'income',
+                'sale_payment',
+                $paymentId,
+                $sid,
+                false
+            );
+            return [
+                'ok' => $ok,
+                'session_id' => $sid,
+                'mode' => 'open_session',
+                'message' => $ok ? 'Ingreso anotado en caja abierta.' : 'No se pudo anotar el ingreso en la caja abierta.',
+            ];
+        }
+
+        $closed = null;
+        try {
+            $closed = $this->query(
+                "SELECT id FROM cash_sessions WHERE status = 'closed' ORDER BY id DESC LIMIT 1"
+            )->fetch() ?: null;
+        } catch (\Throwable $e) {
+            $closed = null;
+        }
+        if ($closed) {
+            $sid = (int)$closed['id'];
+            $ok = $this->registerMovement(
+                $amount,
+                $description . ' (caja cerrada · abono posterior)',
+                'income',
+                'sale_payment',
+                $paymentId,
+                $sid,
+                true
+            );
+            return [
+                'ok' => $ok,
+                'session_id' => $sid,
+                'mode' => 'closed_session',
+                'message' => $ok
+                    ? 'Ingreso anotado en la última caja cerrada (arqueo recalculado).'
+                    : 'No se pudo anotar el ingreso en la caja cerrada.',
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'session_id' => 0,
+            'mode' => 'no_session',
+            'message' => 'Abono guardado sin movimiento de caja (no hay sesión abierta ni cerrada).',
+        ];
+    }
     
     /** Referencias de movimiento ligadas a una venta (afectan el cajón). */
-    public const SALE_CASH_REF_TYPES = ['sale', 'sale_cancel', 'sale_payment', 'sale_payment_adjust'];
+    public const SALE_CASH_REF_TYPES = [
+        'sale', 'sale_cancel', 'sale_payment', 'sale_payment_adjust', 'sale_payment_reverse',
+    ];
+
+    /**
+     * Revierte el ingreso de cajón de un abono en la misma sesión donde entró
+     * (incluye caja ya cerrada: recalcula arqueo). Si no hay movimiento original,
+     * ajusta la caja abierta como fallback.
+     *
+     * @return array{ok:bool,session_id:int,mode:string,message:string}
+     */
+    public function reverseSalePaymentCash(
+        int $paymentId,
+        float $amount,
+        string $invoiceLabel,
+        string $reason,
+        bool $allowClosedSession = true
+    ): array {
+        $amount = round(abs($amount), 2);
+        $paymentId = (int)$paymentId;
+        if ($paymentId <= 0 || $amount <= 0.009) {
+            return ['ok' => false, 'session_id' => 0, 'mode' => 'none', 'message' => 'Monto o abono inválido'];
+        }
+
+        $orig = null;
+        try {
+            $orig = $this->query(
+                "SELECT cm.id, cm.cash_session_id, cm.amount, cm.type, cs.status AS session_status
+                 FROM cash_movements cm
+                 LEFT JOIN cash_sessions cs ON cs.id = cm.cash_session_id
+                 WHERE cm.reference_type = 'sale_payment' AND cm.reference_id = ?
+                   AND cm.type = 'income'
+                 ORDER BY cm.id DESC
+                 LIMIT 1",
+                [$paymentId]
+            )->fetch() ?: null;
+        } catch (\Throwable $e) {
+            $orig = null;
+        }
+
+        $desc = 'Reverso abono: ' . $invoiceLabel
+            . ($reason !== '' ? (' · ' . $reason) : '');
+
+        if ($orig) {
+            $sessionId = (int)($orig['cash_session_id'] ?? 0);
+            $status = (string)($orig['session_status'] ?? '');
+            $closed = ($status === 'closed');
+            if ($closed && !$allowClosedSession) {
+                return [
+                    'ok' => false,
+                    'session_id' => $sessionId,
+                    'mode' => 'blocked_closed',
+                    'message' => 'El abono entró en una caja ya cerrada. Solo administración/gerencia puede revertirlo.',
+                ];
+            }
+            $ok = $this->registerMovement(
+                $amount,
+                $desc,
+                'expense',
+                'sale_payment_reverse',
+                $paymentId,
+                $sessionId > 0 ? $sessionId : null,
+                $closed
+            );
+            return [
+                'ok' => $ok,
+                'session_id' => $sessionId,
+                'mode' => $closed ? 'closed_session' : 'same_session',
+                'message' => $ok
+                    ? ($closed
+                        ? 'Reverso anotado en la caja cerrada original (arqueo recalculado).'
+                        : 'Reverso anotado en la misma caja abierta.')
+                    : 'No se pudo registrar el movimiento de caja del reverso.',
+            ];
+        }
+
+        // Sin traza sale_payment: el cobro pudo ir en la venta (sale) o ser transferencia.
+        // No bloquear el reverso del abono; solo ajustar cajón si hay caja abierta.
+        $open = $this->getOpenSession();
+        if (!$open) {
+            return [
+                'ok' => true,
+                'session_id' => 0,
+                'mode' => 'no_cash_trace',
+                'message' => 'Sin movimiento de caja ligado a este abono; no se ajustó el cajón.',
+            ];
+        }
+        $ok = $this->registerMovement(
+            $amount,
+            $desc . ' (sin traza original · ajuste en caja abierta)',
+            'expense',
+            'sale_payment_reverse',
+            $paymentId,
+            (int)$open['id'],
+            false
+        );
+        return [
+            'ok' => $ok,
+            'session_id' => (int)$open['id'],
+            'mode' => 'open_fallback',
+            'message' => $ok
+                ? 'Reverso en caja abierta (no se encontró el ingreso original).'
+                : 'No se pudo ajustar la caja abierta.',
+        ];
+    }
 
     /**
      * Neto de efectivo en cajón por una venta en una sesión (ingresos − egresos).
@@ -658,7 +841,8 @@ class CashService
         try {
             $cashPaid = (float)$this->query(
                 "SELECT COALESCE(SUM(amount), 0) FROM sale_payments
-                 WHERE sale_id = ? AND payment_method IN ('cash', '')",
+                 WHERE sale_id = ? AND payment_method IN ('cash', '')
+                   AND COALESCE(status, 'active') = 'active'",
                 [$saleId]
             )->fetchColumn();
             if ($cashPaid > 0.009) {

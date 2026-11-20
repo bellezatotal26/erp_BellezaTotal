@@ -667,9 +667,9 @@ function viewDetail(id) {
                 var whenHtml = '';
                 if (dateLines.length && String(x.invoice_uploaded_at || '').trim() !== '') {
                     dateLines.forEach(function(dl) {
-                        var isUpload = String(dl.label || '') === 'Subida factura';
-                        var lineCls = isUpload ? ' class="trace-date-upload"' : '';
-                        var labelColor = isUpload ? '#059669' : 'var(--color-text-secondary)';
+                        var isConfirm = String(dl.label || '') === 'Confirmación / ingreso';
+                        var lineCls = isConfirm ? ' class="trace-date-confirm"' : '';
+                        var labelColor = isConfirm ? '#059669' : 'var(--color-text-secondary)';
                         whenHtml += '<div' + lineCls + ' style="line-height:1.35;"><strong style="font-size:10px;color:'
                             + labelColor + ';">'
                             + esc(dl.label || '') + '</strong><br>' + esc(dl.value || '') + '</div>';
@@ -721,9 +721,9 @@ function viewDetail(id) {
                 var whenHtml = '';
                 if (dateLines.length && String(x.invoice_uploaded_at || '').trim() !== '') {
                     dateLines.forEach(function(dl) {
-                        var isUpload = String(dl.label || '') === 'Subida factura';
-                        var lineCls = isUpload ? ' class="trace-date-upload"' : '';
-                        var labelColor = isUpload ? '#059669' : 'var(--color-text-secondary)';
+                        var isConfirm = String(dl.label || '') === 'Confirmación / ingreso';
+                        var lineCls = isConfirm ? ' class="trace-date-confirm"' : '';
+                        var labelColor = isConfirm ? '#059669' : 'var(--color-text-secondary)';
                         whenHtml += '<div' + lineCls + ' style="line-height:1.35;font-size:12px;"><strong style="font-size:10px;color:'
                             + labelColor + ';">'
                             + esc(dl.label || '') + '</strong><br>' + esc(dl.value || '') + '</div>';
@@ -932,6 +932,16 @@ function checkoutCart() {
     window.location = window.invRouteVentas + '?fromCart=1';
 }
 
+function invSyncStagnationFields() {
+    var modeEl = document.getElementById('invStagnationMode');
+    var fromWrap = document.getElementById('invStagFromWrap');
+    var daysWrap = document.getElementById('invStagDaysWrap');
+    if (!modeEl) return;
+    var mode = String(modeEl.value || '');
+    if (fromWrap) fromWrap.style.display = mode === 'no_move_since' ? '' : 'none';
+    if (daysWrap) daysWrap.style.display = mode === 'no_sale_days' ? '' : 'none';
+}
+
 document.addEventListener('DOMContentLoaded', function() {
     updateCartBadge();
     var savedView = 'grid';
@@ -941,6 +951,7 @@ document.addEventListener('DOMContentLoaded', function() {
     if (typeof setInventarioView === 'function') {
         setInventarioView(savedView === 'list' ? 'list' : 'grid', true);
     }
+    invSyncStagnationFields();
     initInvListColumnFilters();
     initInvLiveSearch();
 });
@@ -1014,10 +1025,41 @@ function initInvLiveSearch() {
 
     Array.prototype.forEach.call(form.querySelectorAll('select[name]'), function (sel) {
         sel.addEventListener('change', function () {
+            if (sel.name === 'stagnation') {
+                invSyncStagnationFields();
+                var mode = String(sel.value || '');
+                var fromVal = String((document.getElementById('invStagnationFrom') || {}).value || '');
+                var daysVal = parseInt(String((document.getElementById('invStagnationDays') || {}).value || '0'), 10) || 0;
+                // Esperar fecha/días antes de aplicar el filtro.
+                if (mode === 'no_move_since' && fromVal === '') return;
+                if (mode === 'no_sale_days' && daysVal < 1) return;
+            }
             clearTimeout(timer);
             submitNow();
         });
     });
+
+    var stagFrom = document.getElementById('invStagnationFrom');
+    var stagDays = document.getElementById('invStagnationDays');
+    if (stagFrom) {
+        stagFrom.addEventListener('change', function () {
+            var mode = String((document.getElementById('invStagnationMode') || {}).value || '');
+            if (mode === 'no_move_since' && String(stagFrom.value || '') !== '') {
+                clearTimeout(timer);
+                submitNow();
+            }
+        });
+    }
+    if (stagDays) {
+        stagDays.addEventListener('change', function () {
+            var mode = String((document.getElementById('invStagnationMode') || {}).value || '');
+            var daysVal = parseInt(String(stagDays.value || '0'), 10) || 0;
+            if (mode === 'no_sale_days' && daysVal >= 1) {
+                clearTimeout(timer);
+                submitNow();
+            }
+        });
+    }
 }
 
 function setInventarioView(mode, skipSave) {

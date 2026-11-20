@@ -27,6 +27,11 @@ class SalesCreditNoteService
         if (isset($done[$oid])) {
             return;
         }
+        try {
+            (new SalePaymentService($this->db))->ensureReverseSchema();
+        } catch (\Throwable $e) {
+            // ignore — SalePaymentService reintenta en llamadas posteriores
+        }
         $done[$oid] = true;
 
         $this->db->exec(
@@ -103,19 +108,37 @@ class SalesCreditNoteService
         if ($saleId <= 0) {
             return null;
         }
-        $sale = $this->query(
-            "SELECT s.*, c.name AS customer_name, c.document_number AS customer_document,
-                    COALESCE(p.paid_amount, 0) AS paid_amount
-             FROM sales s
-             LEFT JOIN customers c ON c.id = s.customer_id
-             LEFT JOIN (
-                SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
-                FROM sale_payments
-                GROUP BY sale_id
-             ) p ON p.sale_id = s.id
-             WHERE s.id = ?",
-            [$saleId]
-        )->fetch();
+        $sale = null;
+        try {
+            $sale = $this->query(
+                "SELECT s.*, c.name AS customer_name, c.document_number AS customer_document,
+                        COALESCE(p.paid_amount, 0) AS paid_amount
+                 FROM sales s
+                 LEFT JOIN customers c ON c.id = s.customer_id
+                 LEFT JOIN (
+                    SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
+                    FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
+                    GROUP BY sale_id
+                 ) p ON p.sale_id = s.id
+                 WHERE s.id = ?",
+                [$saleId]
+            )->fetch() ?: null;
+        } catch (\Throwable $e) {
+            $sale = $this->query(
+                "SELECT s.*, c.name AS customer_name, c.document_number AS customer_document,
+                        COALESCE(p.paid_amount, 0) AS paid_amount
+                 FROM sales s
+                 LEFT JOIN customers c ON c.id = s.customer_id
+                 LEFT JOIN (
+                    SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
+                    FROM sale_payments
+                    GROUP BY sale_id
+                 ) p ON p.sale_id = s.id
+                 WHERE s.id = ?",
+                [$saleId]
+            )->fetch() ?: null;
+        }
         if (!$sale) {
             return null;
         }
@@ -173,18 +196,40 @@ class SalesCreditNoteService
      */
     public function saleBalances(int $saleId): array
     {
-        $sale = $this->query(
-            "SELECT s.id, s.total,
-                    COALESCE(p.paid_amount, 0) AS paid_amount
-             FROM sales s
-             LEFT JOIN (
-                SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
-                FROM sale_payments
-                GROUP BY sale_id
-             ) p ON p.sale_id = s.id
-             WHERE s.id = ?",
-            [$saleId]
-        )->fetch();
+        try {
+            (new SalePaymentService($this->db))->ensureReverseSchema();
+        } catch (\Throwable $e) {
+        }
+
+        $sale = null;
+        try {
+            $sale = $this->query(
+                "SELECT s.id, s.total,
+                        COALESCE(p.paid_amount, 0) AS paid_amount
+                 FROM sales s
+                 LEFT JOIN (
+                    SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
+                    FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
+                    GROUP BY sale_id
+                 ) p ON p.sale_id = s.id
+                 WHERE s.id = ?",
+                [$saleId]
+            )->fetch() ?: null;
+        } catch (\Throwable $e) {
+            $sale = $this->query(
+                "SELECT s.id, s.total,
+                        COALESCE(p.paid_amount, 0) AS paid_amount
+                 FROM sales s
+                 LEFT JOIN (
+                    SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
+                    FROM sale_payments
+                    GROUP BY sale_id
+                 ) p ON p.sale_id = s.id
+                 WHERE s.id = ?",
+                [$saleId]
+            )->fetch() ?: null;
+        }
         if (!$sale) {
             return [
                 'credited' => 0.0,
@@ -791,7 +836,8 @@ class SalesCreditNoteService
         if ($saleId > 0) {
             try {
                 $rows = $this->query(
-                    "SELECT payment_method, amount FROM sale_payments WHERE sale_id = ?",
+                    "SELECT payment_method, amount FROM sale_payments
+                     WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'",
                     [$saleId]
                 )->fetchAll();
                 foreach ($rows as $row) {
@@ -833,7 +879,9 @@ class SalesCreditNoteService
                  LEFT JOIN sales s ON s.id = cn.sale_id
                  LEFT JOIN (
                     SELECT sale_id, COALESCE(SUM(amount), 0) AS paid_amount
-                    FROM sale_payments GROUP BY sale_id
+                    FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
+                    GROUP BY sale_id
                  ) pay ON pay.sale_id = s.id
                  LEFT JOIN customers c ON c.id = COALESCE(cn.customer_id, s.customer_id)
                  LEFT JOIN users u ON u.id = cn.created_by

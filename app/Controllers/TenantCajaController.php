@@ -175,7 +175,12 @@ class TenantCajaController extends TenantController
                 error_log('caja computeSessionTotals: ' . $e->getMessage());
                 $totals = ['incomes' => 0, 'expenses' => 0, 'other_incomes' => 0, 'balance' => 0, 'sales_count' => 0, 'sales_total' => 0, 'movements_count' => 0];
             }
-            $movements = $this->fetchSessionMovements($sessionIds);
+            try {
+                $movements = $this->fetchSessionMovements($sessionIds);
+            } catch (\Throwable $e) {
+                error_log('caja fetchSessionMovements: ' . $e->getMessage());
+                $movements = [];
+            }
             $hiddenVoidedCount = 0;
             if ($movements !== []) {
                 $hiddenVoidedCount = (int)($movements[0]['_hidden_voided_count'] ?? 0);
@@ -199,7 +204,7 @@ class TenantCajaController extends TenantController
                     "SELECT s.id, s.invoice_number, s.total, s.sale_date, s.payment_method,
                             s.payment_status, s.status, s.notes,
                             c.name as customer_name, u.name as user_name,
-                            COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0) as paid_amount,
+                            COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id AND COALESCE(sp.status,'active')='active'), 0) as paid_amount,
                             COALESCE(cn.credit_note_total, 0) AS credit_note_total,
                             cn.credit_note_numbers
                      FROM sales s
@@ -219,21 +224,40 @@ class TenantCajaController extends TenantController
                     [$openSession['opening_date']]
                 )->fetchAll();
             } catch (\Throwable $e) {
-                $todaySales = $this->query(
-                    "SELECT s.id, s.invoice_number, s.total, s.sale_date, s.payment_method,
-                            s.payment_status, s.status, s.notes,
-                            c.name as customer_name, u.name as user_name,
-                            COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0) as paid_amount,
-                            0 AS credit_note_total,
-                            NULL AS credit_note_numbers
-                     FROM sales s
-                     LEFT JOIN customers c ON s.customer_id = c.id
-                     LEFT JOIN users u ON s.user_id = u.id
-                     WHERE s.sale_date >= ?
-                     ORDER BY s.sale_date DESC, s.id DESC
-                     LIMIT {$salesPagination['perPage']} OFFSET {$salesPagination['offset']}",
-                    [$openSession['opening_date']]
-                )->fetchAll();
+                try {
+                    $todaySales = $this->query(
+                        "SELECT s.id, s.invoice_number, s.total, s.sale_date, s.payment_method,
+                                s.payment_status, s.status, s.notes,
+                                c.name as customer_name, u.name as user_name,
+                                COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id AND COALESCE(sp.status,'active')='active'), 0) as paid_amount,
+                                0 AS credit_note_total,
+                                NULL AS credit_note_numbers
+                         FROM sales s
+                         LEFT JOIN customers c ON s.customer_id = c.id
+                         LEFT JOIN users u ON s.user_id = u.id
+                         WHERE s.sale_date >= ?
+                         ORDER BY s.sale_date DESC, s.id DESC
+                         LIMIT {$salesPagination['perPage']} OFFSET {$salesPagination['offset']}",
+                        [$openSession['opening_date']]
+                    )->fetchAll();
+                } catch (\Throwable $e2) {
+                    // Sin columna status en sale_payments (schema aún no migrado).
+                    $todaySales = $this->query(
+                        "SELECT s.id, s.invoice_number, s.total, s.sale_date, s.payment_method,
+                                s.payment_status, s.status, s.notes,
+                                c.name as customer_name, u.name as user_name,
+                                COALESCE((SELECT SUM(sp.amount) FROM sale_payments sp WHERE sp.sale_id = s.id), 0) as paid_amount,
+                                0 AS credit_note_total,
+                                NULL AS credit_note_numbers
+                         FROM sales s
+                         LEFT JOIN customers c ON s.customer_id = c.id
+                         LEFT JOIN users u ON s.user_id = u.id
+                         WHERE s.sale_date >= ?
+                         ORDER BY s.sale_date DESC, s.id DESC
+                         LIMIT {$salesPagination['perPage']} OFFSET {$salesPagination['offset']}",
+                        [$openSession['opening_date']]
+                    )->fetchAll();
+                }
             }
         }
 
@@ -1357,6 +1381,11 @@ class TenantCajaController extends TenantController
             (new \SoftNova\Services\ProductComboService($this->db))->ensureSchema();
         } catch (\Throwable $e) {
             error_log('caja ProductComboService: ' . $e->getMessage());
+        }
+        try {
+            (new \SoftNova\Services\SalePaymentService($this->db))->ensureReverseSchema();
+        } catch (\Throwable $e) {
+            error_log('caja SalePaymentService: ' . $e->getMessage());
         }
     }
 
@@ -2620,6 +2649,7 @@ class TenantCajaController extends TenantController
                  INNER JOIN sales s ON s.id = sp.sale_id
                  LEFT JOIN users u ON u.id = sp.user_id
                  WHERE DATE(COALESCE(sp.payment_date, sp.created_at)) BETWEEN ? AND ?
+                   AND COALESCE(sp.status, 'active') = 'active'
                    AND COALESCE(s.status, '') <> 'cancelled'
                    {$isAbonoSql}
                  ORDER BY COALESCE(sp.payment_date, sp.created_at) ASC, sp.id ASC";
@@ -2630,6 +2660,7 @@ class TenantCajaController extends TenantController
                  INNER JOIN sales s ON s.id = sp.sale_id
                  LEFT JOIN users u ON u.id = sp.user_id
                  WHERE DATE(sp.payment_date) BETWEEN ? AND ?
+                   AND COALESCE(sp.status, 'active') = 'active'
                    AND COALESCE(s.status, '') <> 'cancelled'
                    {$isAbonoSql}
                  ORDER BY sp.payment_date ASC, sp.id ASC";
@@ -2663,13 +2694,18 @@ class TenantCajaController extends TenantController
                 $ts .= ' 12:00:00';
             }
             $inv = (string)($row['invoice_number'] ?? ('#' . $pid));
+            $payNotes = trim((string)($row['notes'] ?? ''));
+            $label = 'Abono · ' . $inv;
+            if ($payNotes !== '' && !preg_match('/^abono$/i', $payNotes)) {
+                $label .= ' · ' . $payNotes;
+            }
             $out[] = [
                 'id' => 0,
                 '_meta_only' => true,
                 'type' => 'income',
                 'amount' => round((float)($row['amount'] ?? 0), 2),
-                'description' => 'Abono · ' . $inv,
-                'origin_label' => 'Abono · ' . $inv,
+                'description' => $label,
+                'origin_label' => $label,
                 'reference_type' => 'sale_payment',
                 'reference_id' => $pid,
                 'linked_sale_id' => (int)($row['sale_id'] ?? 0),
@@ -3090,6 +3126,7 @@ class TenantCajaController extends TenantController
                      FROM sale_payments sp
                      INNER JOIN sales s ON s.id = sp.sale_id
                      WHERE sp.sale_id IN ({$ph})
+                       AND COALESCE(sp.status, 'active') = 'active'
                        AND COALESCE(s.status, '') <> 'cancelled'",
                     $bornIdList
                 )->fetchAll() ?: [];
@@ -3110,6 +3147,7 @@ class TenantCajaController extends TenantController
                      FROM sale_payments sp
                      INNER JOIN sales s ON s.id = sp.sale_id
                      WHERE sp.id IN ({$ph})
+                       AND COALESCE(sp.status, 'active') = 'active'
                        AND COALESCE(s.status, '') <> 'cancelled'",
                     $sessionPayIdList
                 )->fetchAll() ?: [];
@@ -3134,6 +3172,7 @@ class TenantCajaController extends TenantController
                      FROM sale_payments sp
                      INNER JOIN sales s ON s.id = sp.sale_id
                      WHERE COALESCE(sp.created_at, CONCAT(DATE(sp.payment_date), ' 12:00:00')) BETWEEN ? AND ?
+                       AND COALESCE(sp.status, 'active') = 'active'
                        AND COALESCE(s.status, '') <> 'cancelled'",
                     [$openingDate, $toBound]
                 )->fetchAll() ?: [];
@@ -3144,6 +3183,7 @@ class TenantCajaController extends TenantController
                          FROM sale_payments sp
                          INNER JOIN sales s ON s.id = sp.sale_id
                          WHERE sp.payment_date BETWEEN DATE(?) AND DATE(?)
+                           AND COALESCE(sp.status, 'active') = 'active'
                            AND COALESCE(s.status, '') <> 'cancelled'",
                         [$openingDate, $toBound]
                     )->fetchAll() ?: [];
@@ -3950,6 +3990,7 @@ class TenantCajaController extends TenantController
             'supplier_payment_cancel' => 'supplier_payment',
             'supplier_payment_cashfix' => 'supplier_payment',
             'purchase_order_cancel' => 'purchase_order',
+            'sale_payment_reverse' => 'sale_payment',
         ];
 
         $ncIds = [];
@@ -4054,19 +4095,23 @@ class TenantCajaController extends TenantController
             unset($m);
         }
 
-        if ($hideIds === []) {
-            return $movements;
-        }
-
         $kept = [];
         $hidden = 0;
         foreach ($movements as $m) {
             $mid = (int)($m['id'] ?? 0);
+            // Flag desde enrich: abono soft-deleted o su línea de reverso.
+            if (!empty($m['_hide_reversed_pair'])) {
+                $hidden++;
+                continue;
+            }
             if ($mid > 0 && isset($hideIds[$mid])) {
                 $hidden++;
                 continue;
             }
             $kept[] = $m;
+        }
+        if ($hideIds === [] && $hidden === 0) {
+            return $movements;
         }
 
         if ($hidden > 0 && $kept !== []) {
@@ -4116,13 +4161,29 @@ class TenantCajaController extends TenantController
                 continue;
             }
 
-            if ($rt === 'sale_payment') {
-                $row = $this->query(
-                    "SELECT s.id AS sale_id, s.invoice_number, p.payment_method, p.amount
-                     FROM sale_payments p
-                     JOIN sales s ON s.id = p.sale_id WHERE p.id = ? LIMIT 1",
-                    [$rid]
-                )->fetch();
+            if ($rt === 'sale_payment' || $rt === 'sale_payment_reverse') {
+                $row = null;
+                try {
+                    $row = $this->query(
+                        "SELECT s.id AS sale_id, s.invoice_number, p.payment_method, p.amount, p.notes,
+                                COALESCE(p.status, 'active') AS pay_status, p.reversed_reason
+                         FROM sale_payments p
+                         JOIN sales s ON s.id = p.sale_id WHERE p.id = ? LIMIT 1",
+                        [$rid]
+                    )->fetch() ?: null;
+                } catch (\Throwable $e) {
+                    try {
+                        $row = $this->query(
+                            "SELECT s.id AS sale_id, s.invoice_number, p.payment_method, p.amount, p.notes,
+                                    'active' AS pay_status, NULL AS reversed_reason
+                             FROM sale_payments p
+                             JOIN sales s ON s.id = p.sale_id WHERE p.id = ? LIMIT 1",
+                            [$rid]
+                        )->fetch() ?: null;
+                    } catch (\Throwable $e2) {
+                        $row = null;
+                    }
+                }
                 if (!$row) {
                     $legacy = $this->query(
                         "SELECT id, invoice_number FROM sales WHERE id = ? LIMIT 1",
@@ -4130,14 +4191,32 @@ class TenantCajaController extends TenantController
                     )->fetch();
                     if ($legacy) {
                         $mov['linked_sale_id'] = (int)($legacy['id'] ?? 0);
-                        $mov['origin_label'] = 'Abono · ' . ($legacy['invoice_number'] ?: ('#' . $rid));
+                        $mov['origin_label'] = ($rt === 'sale_payment_reverse' ? 'Reverso abono · ' : 'Abono · ')
+                            . ($legacy['invoice_number'] ?: ('#' . $rid));
                         $mov['origin_url'] = base_url('/app/ventas');
                     }
                     continue;
                 }
                 $mov['linked_sale_id'] = (int)($row['sale_id'] ?? 0);
                 $mov['payment_method'] = (string)($row['payment_method'] ?? 'cash');
-                $mov['origin_label'] = 'Abono · ' . $row['invoice_number'];
+                $payNotes = trim((string)($row['notes'] ?? ''));
+                $isReversedPay = ((string)($row['pay_status'] ?? '') === 'reversed');
+                // Abono anulado + su reverso: no listar en actividad (siguen en DB para arqueo neto = 0).
+                if ($isReversedPay || $rt === 'sale_payment_reverse') {
+                    $mov['_hide_reversed_pair'] = true;
+                }
+                if ($rt === 'sale_payment_reverse') {
+                    $mov['origin_label'] = 'Reverso abono · ' . $row['invoice_number']
+                        . (!empty($row['reversed_reason']) ? (' · ' . $row['reversed_reason']) : '');
+                } else {
+                    $mov['origin_label'] = 'Abono · ' . $row['invoice_number'];
+                    if ($payNotes !== '' && !preg_match('/^abono$/i', $payNotes)) {
+                        $mov['origin_label'] .= ' · ' . $payNotes;
+                    }
+                    if ($isReversedPay) {
+                        $mov['origin_label'] .= ' (revertido)';
+                    }
+                }
                 $mov['origin_url'] = base_url('/app/ventas');
                 continue;
             }

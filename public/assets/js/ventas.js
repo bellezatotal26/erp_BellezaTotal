@@ -513,24 +513,109 @@ function submitQuickCustomer(form) {
     return false;
 }
 
-function openPaymentModal(id, total, paid, credited) {
-    document.getElementById('paySaleId').value = id;
-    var tot = Number(total) || 0;
-    var pay = Number(paid) || 0;
-    var nc = Number(credited) || 0;
-    var net = Math.max(0, tot - nc);
-    var bal = Math.max(0, net - pay);
-    var payEl = document.getElementById('payAmount');
-    payEl.value = window.SeriMoney ? SeriMoney.format(bal) : bal.toFixed(curDec);
-    if (window.SeriMoney && typeof SeriMoney.enhance === 'function') SeriMoney.enhance(payEl);
-    var info = 'Total: ' + ventasFmtMoney(tot);
-    if (nc > 0.009) {
-        info += ' | NC: ' + ventasFmtMoney(nc) + ' | Neto: ' + ventasFmtMoney(net);
+function openPaymentModal(id, total, paid, credited, invoice) {
+    try {
+        var detailModal = document.getElementById('saleDetailModal');
+        if (detailModal) {
+            detailModal.style.display = 'none';
+            detailModal.setAttribute('aria-hidden', 'true');
+        }
+        var modal = document.getElementById('paymentModal');
+        var idEl = document.getElementById('paySaleId');
+        var payEl = document.getElementById('payAmount');
+        var infoEl = document.getElementById('payInfo');
+        if (!modal || !idEl || !payEl || !infoEl) {
+            if (typeof showAlert === 'function') showAlert('No se pudo abrir el modal de abono (recargue la página)', 'error');
+            return;
+        }
+        idEl.value = String(id || '');
+        var tot = Number(total) || 0;
+        var pay = Number(paid) || 0;
+        var nc = Number(credited) || 0;
+        var net = Math.max(0, tot - nc);
+        var bal = Math.max(0, net - pay);
+        var dec = (typeof curDec === 'number') ? curDec : 2;
+        try {
+            payEl.value = (window.SeriMoney && typeof SeriMoney.format === 'function')
+                ? SeriMoney.format(bal)
+                : bal.toFixed(dec);
+            if (window.SeriMoney && typeof SeriMoney.enhance === 'function') SeriMoney.enhance(payEl);
+        } catch (moneyErr) {
+            payEl.value = String(bal);
+        }
+        var inv = String(invoice || '').trim();
+        var info = (inv ? ('Factura: ' + inv + ' | ') : '') + 'Total: ' + ventasFmtMoney(tot);
+        if (nc > 0.009) {
+            info += ' | NC: ' + ventasFmtMoney(nc) + ' | Neto: ' + ventasFmtMoney(net);
+        }
+        info += ' | Pagado: ' + ventasFmtMoney(pay) + ' | Pendiente: ' + ventasFmtMoney(bal);
+        infoEl.textContent = info;
+        modal.style.zIndex = '1450';
+        modal.style.display = 'flex';
+        modal.setAttribute('aria-hidden', 'false');
+        setTimeout(function () {
+            try { payEl.focus(); } catch (e) {}
+        }, 60);
+    } catch (err) {
+        if (typeof showAlert === 'function') {
+            showAlert('Error al abrir abono: ' + (err && err.message ? err.message : 'desconocido'), 'error');
+        }
     }
-    info += ' | Pagado: ' + ventasFmtMoney(pay) + ' | Pendiente: ' + ventasFmtMoney(bal);
-    document.getElementById('payInfo').textContent = info;
-    document.getElementById('paymentModal').style.display = 'flex';
 }
+window.openPaymentModal = openPaymentModal;
+
+function openReversePaymentModal(btn) {
+    try {
+        if (!btn || !btn.getAttribute) {
+            btn = (typeof event !== 'undefined' && event && event.currentTarget) ? event.currentTarget : null;
+        }
+        var modal = document.getElementById('reversePaymentModal');
+        var idEl = document.getElementById('reversePayId');
+        var infoEl = document.getElementById('reversePayInfo');
+        var reasonEl = document.getElementById('reversePayReason');
+        if (!modal || !idEl || !btn) {
+            if (typeof showAlert === 'function') {
+                showAlert('No se pudo abrir la reversión de abono (recargue la página)', 'error');
+            }
+            return;
+        }
+        var payId = parseInt(btn.getAttribute('data-pay-id') || '0', 10) || 0;
+        var amount = parseFloat(btn.getAttribute('data-pay-amount') || '0') || 0;
+        var method = btn.getAttribute('data-pay-method') || '';
+        var invoice = btn.getAttribute('data-pay-invoice') || '';
+        if (payId <= 0) {
+            if (typeof showAlert === 'function') showAlert('Abono no válido', 'error');
+            return;
+        }
+        idEl.value = String(payId);
+        if (reasonEl) reasonEl.value = '';
+        var amtTxt = (typeof ventasFmtMoney === 'function') ? ventasFmtMoney(amount) : String(amount);
+        var escFn = (typeof esc === 'function')
+            ? esc
+            : function (s) {
+                return String(s == null ? '' : s)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;');
+            };
+        if (infoEl) {
+            infoEl.innerHTML = 'Se revertirá el abono de <strong>' + amtTxt + '</strong>'
+                + (method ? (' · ' + escFn(method)) : '')
+                + (invoice ? (' en <strong>' + escFn(invoice) + '</strong>') : '')
+                + '. La venta volverá a mostrar saldo pendiente.';
+        }
+        var detailModal = document.getElementById('saleDetailModal');
+        if (detailModal) detailModal.style.display = 'none';
+        modal.style.display = 'flex';
+        if (reasonEl && typeof reasonEl.focus === 'function') {
+            setTimeout(function () { reasonEl.focus(); }, 50);
+        }
+    } catch (err) {
+        if (typeof showAlert === 'function') {
+            showAlert('Error al abrir reversión: ' + (err && err.message ? err.message : 'desconocido'), 'error');
+        }
+    }
+}
+window.openReversePaymentModal = openReversePaymentModal;
 
 function openEditPaymentMethodModal(id, invoice, currentMethod) {
     var modal = document.getElementById('editPaymentMethodModal');
@@ -873,9 +958,35 @@ function viewDetail(id) {
             h += '</tbody></table>';
         }
         if (d.payments && d.payments.length > 0) {
-            h += '<h4>Pagos / abonos</h4><table><thead><tr><th>Fecha</th><th>Monto</th><th>Método</th><th>Notas</th></tr></thead><tbody>';
+            var canReverse = !!d.can_reverse_payments;
+            var invAttr = esc(String(s.invoice_number || ''));
+            h += '<h4>Pagos / abonos</h4><table><thead><tr><th>Fecha</th><th>Monto</th><th>Método</th><th>Notas</th>';
+            if (canReverse) h += '<th></th>';
+            h += '</tr></thead><tbody>';
             d.payments.forEach(function(p) {
-                h += '<tr><td>' + (p.payment_date || '').substr(0, 16) + '</td><td>' + moneyVal(p.amount) + '</td><td>' + esc(ventasPayMethodLabel(p.payment_method)) + '</td><td>' + esc(p.notes || '') + '</td></tr>';
+                var methodLabel = ventasPayMethodLabel(p.payment_method);
+                var isReversed = String(p.status || 'active').toLowerCase() === 'reversed';
+                var rowStyle = isReversed ? ' style="opacity:.65;text-decoration:line-through;"' : '';
+                var notesTxt = p.notes || '';
+                if (isReversed && p.reversed_reason) {
+                    notesTxt = (notesTxt ? notesTxt + ' · ' : '') + 'Revertido: ' + p.reversed_reason;
+                }
+                h += '<tr' + rowStyle + '><td>' + (p.payment_date || '').substr(0, 16) + '</td><td>' + moneyVal(p.amount) + '</td><td>'
+                    + esc(methodLabel) + (isReversed ? ' <span class="badge badge-secondary">Revertido</span>' : '')
+                    + '</td><td>' + esc(notesTxt) + '</td>';
+                if (canReverse) {
+                    if (isReversed) {
+                        h += '<td><span style="font-size:11px;color:var(--color-text-secondary);">—</span></td>';
+                    } else {
+                        h += '<td><button type="button" class="btn btn-sm btn-danger" title="Revertir este abono"'
+                            + ' data-pay-id="' + (parseInt(p.id, 10) || 0) + '"'
+                            + ' data-pay-amount="' + (parseFloat(p.amount) || 0) + '"'
+                            + ' data-pay-method="' + esc(methodLabel) + '"'
+                            + ' data-pay-invoice="' + invAttr + '"'
+                            + ' onclick="openReversePaymentModal(this)">Revertir</button></td>';
+                    }
+                }
+                h += '</tr>';
             });
             h += '</tbody></table>';
         } else if (dueAmt > 0.009) {
@@ -883,8 +994,13 @@ function viewDetail(id) {
         }
         if (d.can_abonar || dueAmt > 0.009) {
             h += '<div style="margin-top:10px;">' +
-                '<button type="button" class="btn btn-sm btn-success" onclick="document.getElementById(\'saleDetailModal\').style.display=\'none\';openPaymentModal(' +
-                s.id + ',' + (parseFloat(s.total) || 0) + ',' + paidAmt + ',' + creditAmt + ')">Registrar abono</button></div>';
+                '<button type="button" class="btn btn-sm btn-success" data-action="abonar-venta"'
+                + ' data-sale-id="' + (parseInt(s.id, 10) || 0) + '"'
+                + ' data-total="' + (parseFloat(s.total) || 0) + '"'
+                + ' data-paid="' + paidAmt + '"'
+                + ' data-credited="' + creditAmt + '"'
+                + ' data-invoice="' + esc(String(s.invoice_number || '')) + '"'
+                + '>Registrar abono</button></div>';
         }
         var changes = d.payment_changes || [];
         if (changes.length > 0) {
@@ -926,6 +1042,36 @@ function viewDetail(id) {
         document.getElementById('saleDetailModal').style.display = 'flex';
     });
 }
+
+// Delegación: Abonar / Revertir desde el detalle (evita onclick inline roto / cache).
+(function bindSaleDetailActions() {
+    var root = document.getElementById('saleDetailContent');
+    if (!root || root.dataset.abonarBound === '1') return;
+    root.dataset.abonarBound = '1';
+    root.addEventListener('click', function (ev) {
+        var t = ev.target;
+        if (!t || !t.closest) return;
+        var abonarBtn = t.closest('[data-action="abonar-venta"]');
+        if (abonarBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openPaymentModal(
+                parseInt(abonarBtn.getAttribute('data-sale-id'), 10) || 0,
+                parseFloat(abonarBtn.getAttribute('data-total')) || 0,
+                parseFloat(abonarBtn.getAttribute('data-paid')) || 0,
+                parseFloat(abonarBtn.getAttribute('data-credited')) || 0,
+                abonarBtn.getAttribute('data-invoice') || ''
+            );
+            return;
+        }
+        var revBtn = t.closest('[data-pay-id]');
+        if (revBtn && revBtn.classList.contains('btn-danger') && /revertir/i.test(revBtn.textContent || '')) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openReversePaymentModal(revBtn);
+        }
+    });
+})();
 
 function onScnReasonChange() {
     var code = document.getElementById('scnReasonCode');

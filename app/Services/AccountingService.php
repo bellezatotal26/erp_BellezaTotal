@@ -1971,6 +1971,26 @@ class AccountingService
     /**
      * Encola un asiento fallido para reintento vía «Sincronizar».
      */
+    /** Marca pendientes de un origen como done (evita reintentos huérfanos tras reverso). */
+    public function cancelPending(string $action, string $sourceType, int $sourceId, string $note = ''): void
+    {
+        if ($sourceId <= 0 || $action === '' || $sourceType === '') {
+            return;
+        }
+        try {
+            $msg = $note !== '' ? mb_substr($note, 0, 500) : 'Cancelado por reverso del documento';
+            $this->query(
+                "UPDATE accounting_pending
+                 SET status = 'done', last_error = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE action = ? AND source_type = ? AND source_id = ?
+                   AND status IN ('pending', 'failed')",
+                [$msg, $action, $sourceType, $sourceId]
+            );
+        } catch (\Throwable $e) {
+            error_log('accounting_pending cancel: ' . $e->getMessage());
+        }
+    }
+
     public function enqueuePending(
         string $action,
         string $sourceType,

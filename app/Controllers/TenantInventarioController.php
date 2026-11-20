@@ -301,6 +301,7 @@ class TenantInventarioController extends TenantController
         if ($marginMaxRaw !== '' && is_numeric(str_replace(',', '.', $marginMaxRaw))) {
             $marginMax = max(-100.0, min(10000.0, (float)str_replace(',', '.', $marginMaxRaw)));
         }
+        $stagnation = $this->stagnationFilterFromRequest();
         $perPageOptions = [20, 50, 100, 200];
         $perPage = (int)$this->request->get('per_page', 20);
         if (!in_array($perPage, $perPageOptions, true)) {
@@ -349,6 +350,7 @@ class TenantInventarioController extends TenantController
                 AND ((COALESCE(p.sale_price, 0) - COALESCE(p.purchase_price, 0)) / p.sale_price * 100) <= ?";
             $params[] = $marginMax;
         }
+        $this->applyStagnationFilter($where, $params, $stagnation);
         if ($filters['q'] !== '') {
             $search = \SoftNova\Core\multi_term_like_clause($filters['q'], [
                 'p.name',
@@ -469,6 +471,9 @@ class TenantInventarioController extends TenantController
             'channel' => $channelFilter !== '' ? $channelFilter : null,
             'location' => $locationFilter !== '' ? $locationFilter : null,
             'margin_max' => $marginMax !== null ? $marginMax : null,
+            'stagnation' => ($stagnation['mode'] ?? '') !== '' ? $stagnation['mode'] : null,
+            'stagnation_from' => (($stagnation['mode'] ?? '') === 'no_move_since' && ($stagnation['from'] ?? '') !== '') ? $stagnation['from'] : null,
+            'stagnation_days' => (($stagnation['mode'] ?? '') === 'no_sale_days' && (int)($stagnation['days'] ?? 0) > 0) ? (int)$stagnation['days'] : null,
             'per_page' => $perPage !== 20 ? $perPage : null,
         ], static fn($v) => $v !== null && $v !== '');
         $filters['query'] = array_merge($filters['query'], $extraQuery);
@@ -525,6 +530,7 @@ class TenantInventarioController extends TenantController
             'channelFilter' => $channelFilter,
             'locationFilter' => $locationFilter,
             'marginMaxFilter' => $marginMax,
+            'stagnationFilter' => $stagnation,
             'locationOptions' => $locationOptions,
             'filters' => $filters,
             'pagination' => $pagination,
@@ -2547,6 +2553,83 @@ class TenantInventarioController extends TenantController
         return max(-100.0, min(10000.0, (float)str_replace(',', '.', $raw)));
     }
 
+    /**
+     * Filtro de productos estancados / sin movimiento.
+     *
+     * @return array{mode:string,from:string,days:int}
+     */
+    private function stagnationFilterFromRequest(): array
+    {
+        $mode = trim((string)$this->request->get('stagnation', ''));
+        if (!in_array($mode, ['no_move_since', 'no_sale_days', 'no_move_since_inbound'], true)) {
+            $mode = '';
+        }
+        $from = trim((string)$this->request->get('stagnation_from', ''));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from)) {
+            $from = '';
+        }
+        $days = (int)$this->request->get('stagnation_days', 0);
+        if ($days < 1 || $days > 3650) {
+            $days = 0;
+        }
+        if ($mode === 'no_move_since' && $from === '') {
+            $mode = '';
+        }
+        if ($mode === 'no_sale_days' && $days < 1) {
+            $mode = '';
+        }
+        return ['mode' => $mode, 'from' => $from, 'days' => $days];
+    }
+
+    /**
+     * Añade condiciones SQL del filtro de estancamiento.
+     *
+     * @param list<string> $where
+     * @param list<mixed> $params
+     * @param array{mode:string,from:string,days:int} $stag
+     */
+    private function applyStagnationFilter(array &$where, array &$params, array $stag): void
+    {
+        $mode = (string)($stag['mode'] ?? '');
+        if ($mode === '') {
+            return;
+        }
+
+        // Solo productos físicos con stock (el estancamiento no aplica a servicios vacíos).
+        $where[] = "p.product_type = 'product' AND COALESCE(p.stock, 0) > 0";
+
+        if ($mode === 'no_move_since') {
+            // Misma idea que «Sin ventas hace N días»: sin ventas desde la fecha.
+            // Antes miraba CUALQUIER stock_movement (compras/ajustes), por eso no
+            // coincidía con el filtro por días y devolvía vacío.
+            $where[] = '(p.last_sale_date IS NULL OR DATE(p.last_sale_date) < ?)';
+            $params[] = (string)$stag['from'];
+            return;
+        }
+
+        if ($mode === 'no_sale_days') {
+            $where[] = '(p.last_sale_date IS NULL OR DATEDIFF(CURDATE(), DATE(p.last_sale_date)) >= ?)';
+            $params[] = (int)$stag['days'];
+            return;
+        }
+
+        if ($mode === 'no_move_since_inbound') {
+            // Sin salidas (venta u otro out) posteriores al último ingreso (compra/apertura/ajuste in).
+            $where[] = "NOT EXISTS (
+                SELECT 1
+                FROM stock_movements sm_out
+                WHERE sm_out.product_id = p.id
+                  AND sm_out.type = 'out'
+                  AND COALESCE(sm_out.created_at, sm_out.movement_date) > COALESCE((
+                      SELECT MAX(COALESCE(sm_in.created_at, sm_in.movement_date))
+                      FROM stock_movements sm_in
+                      WHERE sm_in.product_id = p.id
+                        AND sm_in.type = 'in'
+                  ), '1970-01-01 00:00:00')
+            )";
+        }
+    }
+
     private function exportProducts(): void
     {
         $filters = $this->listFilters([
@@ -2565,6 +2648,7 @@ class TenantInventarioController extends TenantController
         $stockFilter = (string)$this->request->get('stock_state', '');
         $locationFilter = trim((string)$this->request->get('location', ''));
         $marginMax = $this->marginMaxFromRequest();
+        $stagnation = $this->stagnationFilterFromRequest();
 
         try {
             (new \SoftNova\Services\ConsignmentService($this->db))->ensureSchema();
@@ -2595,6 +2679,7 @@ class TenantInventarioController extends TenantController
                 AND ((COALESCE(p.sale_price, 0) - COALESCE(p.purchase_price, 0)) / p.sale_price * 100) <= ?";
             $params[] = $marginMax;
         }
+        $this->applyStagnationFilter($where, $params, $stagnation);
         if ($filters['q'] !== '') {
             $search = \SoftNova\Core\multi_term_like_clause($filters['q'], [
                 'p.name',
@@ -2680,6 +2765,7 @@ class TenantInventarioController extends TenantController
         $stockFilter = (string)$this->request->get('stock_state', '');
         $locationFilter = trim((string)$this->request->get('location', ''));
         $marginMax = $this->marginMaxFromRequest();
+        $stagnation = $this->stagnationFilterFromRequest();
 
         $where = ["p.status = 'active'", "p.product_type = 'product'"];
         $params = [];
@@ -2705,6 +2791,7 @@ class TenantInventarioController extends TenantController
                 AND ((COALESCE(p.sale_price, 0) - COALESCE(p.purchase_price, 0)) / p.sale_price * 100) <= ?";
             $params[] = $marginMax;
         }
+        $this->applyStagnationFilter($where, $params, $stagnation);
         if ($filters['q'] !== '') {
             $search = \SoftNova\Core\multi_term_like_clause($filters['q'], [
                 'p.name',

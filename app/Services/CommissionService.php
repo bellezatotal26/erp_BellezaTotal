@@ -1114,13 +1114,35 @@ class CommissionService
             "SELECT * FROM sales_commissions WHERE sale_id=? AND status != 'cancelled'",
             [$saleId]
         )->fetchAll();
+        return $this->cancelCommissionRows($rows, 'Venta cancelada · comisión');
+    }
+
+    /** Anula comisiones ligadas a un abono/pago concreto (p. ej. al revertirlo). */
+    public function cancelForPayment(int $paymentId): int
+    {
+        if ($paymentId <= 0) {
+            return 0;
+        }
+        $rows = $this->query(
+            "SELECT * FROM sales_commissions
+             WHERE sale_payment_id = ? AND status != 'cancelled'",
+            [$paymentId]
+        )->fetchAll();
+        return $this->cancelCommissionRows($rows, 'Abono revertido · comisión');
+    }
+
+    /**
+     * @param list<array<string,mixed>> $rows
+     */
+    private function cancelCommissionRows(array $rows, string $reason): int
+    {
         $n = 0;
         $accounting = new AccountingService($this->db);
         foreach ($rows as $row) {
             if (($row['status'] ?? '') === 'paid' && !empty($row['expense_id'])) {
                 $expenseId = (int)$row['expense_id'];
                 try {
-                    $accounting->reverseSource('expense', $expenseId, 'Venta cancelada · comisión');
+                    $accounting->reverseSource('expense', $expenseId, $reason);
                 } catch (\Throwable $e) {
                     error_log('Commission reverse: ' . $e->getMessage());
                     $accounting->enqueuePending(
@@ -1128,7 +1150,7 @@ class CommissionService
                         'expense',
                         $expenseId,
                         $e->getMessage(),
-                        ['reason' => 'Venta cancelada · comisión']
+                        ['reason' => $reason]
                     );
                 }
                 $this->softCancelExpense($expenseId);

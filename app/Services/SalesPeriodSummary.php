@@ -74,16 +74,36 @@ final class SalesPeriodSummary
             // Cobros reales por medio. Tope por venta = total facturado (evita inflar
             // efectivo con billete recibido / filas de pago descuadradas).
             // No incluye base de cajón (opening_amount): eso solo vive en cash_sessions.
-            $st = $db->prepare(
+            $payActive = class_exists(SalePaymentService::class)
+                ? SalePaymentService::activeSql('sp')
+                : "COALESCE(sp.status, 'active') = 'active'";
+            $paySqls = [
                 "SELECT sp.sale_id, sp.payment_method m, sp.amount a, s.total sale_total
                  FROM sale_payments sp
                  INNER JOIN sales s ON s.id = sp.sale_id
                  WHERE {$active}
-                 ORDER BY sp.sale_id, sp.id"
-            );
-            $st->execute($range);
+                   AND {$payActive}
+                 ORDER BY sp.sale_id, sp.id",
+                // Sin columna status aún.
+                "SELECT sp.sale_id, sp.payment_method m, sp.amount a, s.total sale_total
+                 FROM sale_payments sp
+                 INNER JOIN sales s ON s.id = sp.sale_id
+                 WHERE {$active}
+                 ORDER BY sp.sale_id, sp.id",
+            ];
+            $payRows = null;
+            foreach ($paySqls as $paySql) {
+                try {
+                    $st = $db->prepare($paySql);
+                    $st->execute($range);
+                    $payRows = $st->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+                    break;
+                } catch (\Throwable $ePay) {
+                    $payRows = null;
+                }
+            }
             $bySale = [];
-            foreach ($st->fetchAll(\PDO::FETCH_ASSOC) ?: [] as $r) {
+            foreach ($payRows ?: [] as $r) {
                 $sid = (int)($r['sale_id'] ?? 0);
                 if ($sid <= 0) {
                     continue;
@@ -122,17 +142,36 @@ final class SalesPeriodSummary
             }
 
             // Ventas pagadas sin filas de pago (instalaciones viejas): un solo medio en cabecera.
-            $st = $db->prepare(
+            $legacySqls = [
                 "SELECT s.payment_method m, COUNT(*) c, COALESCE(SUM(s.total), 0) a
                  FROM sales s
                  WHERE {$active}
                    AND s.payment_status = 'paid'
-                   AND NOT EXISTS (SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id)
-                 GROUP BY s.payment_method"
-            );
-            $st->execute($range);
-            foreach ($st->fetchAll(\PDO::FETCH_ASSOC) ?: [] as $r) {
-                $add((string)$r['m'], (float)$r['a'], (int)$r['c']);
+                   AND NOT EXISTS (
+                        SELECT 1 FROM sale_payments sp
+                        WHERE sp.sale_id = s.id AND {$payActive}
+                   )
+                 GROUP BY s.payment_method",
+                "SELECT s.payment_method m, COUNT(*) c, COALESCE(SUM(s.total), 0) a
+                 FROM sales s
+                 WHERE {$active}
+                   AND s.payment_status = 'paid'
+                   AND NOT EXISTS (
+                        SELECT 1 FROM sale_payments sp WHERE sp.sale_id = s.id
+                   )
+                 GROUP BY s.payment_method",
+            ];
+            foreach ($legacySqls as $legacySql) {
+                try {
+                    $st = $db->prepare($legacySql);
+                    $st->execute($range);
+                    foreach ($st->fetchAll(\PDO::FETCH_ASSOC) ?: [] as $r) {
+                        $add((string)$r['m'], (float)$r['a'], (int)$r['c']);
+                    }
+                    break;
+                } catch (\Throwable $eLeg) {
+                    continue;
+                }
             }
         } catch (\Throwable $e) {
             $methods = [];

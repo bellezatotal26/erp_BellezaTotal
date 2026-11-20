@@ -69,6 +69,15 @@ class TenantVentasController extends TenantController
             $this->registerPayment();
             return;
         }
+        if ($action === 'reverse_payment' && $this->request->method() === 'POST') {
+            TenantMiddleware::authorize('ventas');
+            if (!TenantMiddleware::canDo('edit', 'ventas') && !TenantMiddleware::canDo('delete', 'ventas')) {
+                $this->respond(false, 'No tiene permiso para revertir abonos', '/app/ventas');
+                return;
+            }
+            $this->reversePayment();
+            return;
+        }
         if ($action === 'update_payment_method' && $this->request->method() === 'POST') {
             TenantMiddleware::authorize('ventas');
             if (!TenantMiddleware::canDo('edit', 'ventas') && !TenantMiddleware::canDo('create', 'ventas')) {
@@ -132,6 +141,11 @@ class TenantVentasController extends TenantController
         }
 
         (new \SoftNova\Services\SalesDocumentService($this->db));
+        try {
+            (new \SoftNova\Services\SalePaymentService($this->db))->ensureReverseSchema();
+        } catch (\Throwable $e) {
+            error_log('ventas SalePaymentService schema: ' . $e->getMessage());
+        }
 
         $filters = $this->salesListFilters();
         $built = $this->buildSalesWhere($filters);
@@ -151,6 +165,7 @@ class TenantVentasController extends TenantController
             (new \SoftNova\Services\SalesCreditNoteService($this->db))->ensureSchema();
         } catch (\Throwable $e) {
         }
+        $sales = [];
         try {
             $sales = $this->query(
                 "SELECT s.*, c.name as customer_name, u.name as user_name,
@@ -164,6 +179,7 @@ class TenantVentasController extends TenantController
                  LEFT JOIN (
                     SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
                     FROM sale_payments
+                    WHERE COALESCE(status, 'active') = 'active'
                     GROUP BY sale_id
                  ) p ON p.sale_id = s.id
                  LEFT JOIN (
@@ -181,31 +197,70 @@ class TenantVentasController extends TenantController
                 $params
             )->fetchAll();
         } catch (\Throwable $e) {
-            $sales = $this->query(
-                "SELECT s.*, c.name as customer_name, u.name as user_name,
-                        COALESCE(p.paid_amount, 0) as paid_amount,
-                        0 AS credit_note_total,
-                        0 AS credit_notes_count,
-                        NULL AS credit_note_numbers
-                 FROM sales s
-                 LEFT JOIN customers c ON s.customer_id = c.id
-                 LEFT JOIN users u ON s.user_id = u.id
-                 LEFT JOIN (
-                    SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
-                    FROM sale_payments
-                    GROUP BY sale_id
-                 ) p ON p.sale_id = s.id
-                 WHERE {$whereSql}
-                 ORDER BY {$filters['orderSql']}, s.id DESC
-                 LIMIT {$pagination['perPage']} OFFSET {$pagination['offset']}",
-                $params
-            )->fetchAll();
+            try {
+                $sales = $this->query(
+                    "SELECT s.*, c.name as customer_name, u.name as user_name,
+                            COALESCE(p.paid_amount, 0) as paid_amount,
+                            0 AS credit_note_total,
+                            0 AS credit_notes_count,
+                            NULL AS credit_note_numbers
+                     FROM sales s
+                     LEFT JOIN customers c ON s.customer_id = c.id
+                     LEFT JOIN users u ON s.user_id = u.id
+                     LEFT JOIN (
+                        SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
+                        FROM sale_payments
+                        WHERE COALESCE(status, 'active') = 'active'
+                        GROUP BY sale_id
+                     ) p ON p.sale_id = s.id
+                     WHERE {$whereSql}
+                     ORDER BY {$filters['orderSql']}, s.id DESC
+                     LIMIT {$pagination['perPage']} OFFSET {$pagination['offset']}",
+                    $params
+                )->fetchAll();
+            } catch (\Throwable $e2) {
+                // Sin columna status en sale_payments (schema aún no migrado).
+                $sales = $this->query(
+                    "SELECT s.*, c.name as customer_name, u.name as user_name,
+                            COALESCE(p.paid_amount, 0) as paid_amount,
+                            0 AS credit_note_total,
+                            0 AS credit_notes_count,
+                            NULL AS credit_note_numbers
+                     FROM sales s
+                     LEFT JOIN customers c ON s.customer_id = c.id
+                     LEFT JOIN users u ON s.user_id = u.id
+                     LEFT JOIN (
+                        SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
+                        FROM sale_payments
+                        GROUP BY sale_id
+                     ) p ON p.sale_id = s.id
+                     WHERE {$whereSql}
+                     ORDER BY {$filters['orderSql']}, s.id DESC
+                     LIMIT {$pagination['perPage']} OFFSET {$pagination['offset']}",
+                    $params
+                )->fetchAll();
+            }
         }
         $this->ensurePaymentStatusEnum();
         $sales = $this->hydrateSalePaymentBalances($sales);
         
         [$sumFrom, $sumTo] = $this->salesSummaryRange();
-        $salesSummary = \SoftNova\Services\SalesPeriodSummary::build($this->db, $sumFrom, $sumTo);
+        try {
+            $salesSummary = \SoftNova\Services\SalesPeriodSummary::build($this->db, $sumFrom, $sumTo);
+        } catch (\Throwable $e) {
+            error_log('ventas SalesPeriodSummary: ' . $e->getMessage());
+            $salesSummary = [
+                'from' => $sumFrom,
+                'to' => $sumTo,
+                'count' => 0,
+                'total' => 0.0,
+                'discount' => 0.0,
+                'by_method' => [],
+                'collected' => 0.0,
+                'pending' => 0.0,
+                'cash_other_payable' => ['amount' => 0.0, 'count' => 0],
+            ];
+        }
         $todayTotal = (float)$salesSummary['total'];
         $todayCount = (int)$salesSummary['count'];
         
@@ -316,9 +371,18 @@ class TenantVentasController extends TenantController
         }
 
         if (($filters['q'] ?? '') !== '') {
-            $where[] = '(s.invoice_number LIKE ? OR c.name LIKE ? OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.document_number LIKE ?)';
-            $like = '%' . $filters['q'] . '%';
-            array_push($params, $like, $like, $like, $like, $like);
+            // Varias referencias con coma/punto y coma: FAC-A, FAC-B, Juan
+            $search = \SoftNova\Core\multi_term_like_clause((string)$filters['q'], [
+                's.invoice_number',
+                'c.name',
+                "COALESCE(c.first_name,'')",
+                "COALESCE(c.last_name,'')",
+                "COALESCE(c.document_number,'')",
+            ]);
+            $where[] = $search['sql'];
+            foreach ($search['params'] as $p) {
+                $params[] = $p;
+            }
         }
         if (($filters['from'] ?? '') !== '') {
             $where[] = 'DATE(s.sale_date) >= ?';
@@ -328,9 +392,25 @@ class TenantVentasController extends TenantController
             $where[] = 'DATE(s.sale_date) <= ?';
             $params[] = $filters['to'];
         }
-        if (in_array($filters['status'] ?? '', ['paid', 'partial', 'pending'], true)) {
+        $payStatus = (string)($filters['status'] ?? '');
+        // Crédito real: medio 'credit', plazos net_*, o saldo abierto (pending/partial).
+        // Con abono inicial el medio pasa a efectivo/transferencia, pero payment_terms
+        // y/o payment_status siguen marcando la venta a crédito.
+        $creditSaleSql = "("
+            . "LOWER(COALESCE(s.payment_method, '')) = 'credit'"
+            . " OR LOWER(COALESCE(s.payment_terms, 'cash')) NOT IN ('cash', '')"
+            . " OR s.payment_status IN ('pending', 'partial')"
+            . ")";
+        if ($payStatus === 'credit_all') {
+            $where[] = $creditSaleSql;
+        } elseif ($payStatus === 'credit_paid') {
+            $where[] = "s.payment_status = 'paid' AND ("
+                . "LOWER(COALESCE(s.payment_method, '')) = 'credit'"
+                . " OR LOWER(COALESCE(s.payment_terms, 'cash')) NOT IN ('cash', '')"
+                . ")";
+        } elseif (in_array($payStatus, ['paid', 'partial', 'pending'], true)) {
             $where[] = 's.payment_status = ?';
-            $params[] = $filters['status'];
+            $params[] = $payStatus;
         }
         if (($filters['customer_id'] ?? '') !== '') {
             $where[] = 's.customer_id = ?';
@@ -362,6 +442,7 @@ class TenantVentasController extends TenantController
              LEFT JOIN (
                 SELECT sale_id, COALESCE(SUM(amount), 0) as paid_amount
                 FROM sale_payments
+                WHERE COALESCE(status, 'active') = 'active'
                 GROUP BY sale_id
              ) p ON p.sale_id = s.id
              WHERE {$built['whereSql']}
@@ -440,6 +521,10 @@ class TenantVentasController extends TenantController
                 $items = $this->query("SELECT * FROM sale_items WHERE sale_id = ?", [$id])->fetchAll();
             }
         }
+        try {
+            (new \SoftNova\Services\SalePaymentService($this->db))->ensureReverseSchema();
+        } catch (\Throwable $e) {
+        }
         $payments = $this->query(
             "SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY payment_date DESC, id DESC",
             [$id]
@@ -484,6 +569,9 @@ class TenantVentasController extends TenantController
             $creditNotes = [];
             $paidSum = 0.0;
             foreach ($payments as $p) {
+                if (strtolower((string)($p['status'] ?? 'active')) === 'reversed') {
+                    continue;
+                }
                 $paidSum += (float)($p['amount'] ?? 0);
             }
             $balances['paid'] = round($paidSum, 2);
@@ -503,6 +591,12 @@ class TenantVentasController extends TenantController
             $paymentChanges = [];
         }
 
+        $canReversePayments = (($sale['status'] ?? '') !== 'cancelled')
+            && (
+                TenantMiddleware::canDo('edit', 'ventas')
+                || TenantMiddleware::canDo('delete', 'ventas')
+            );
+
         $this->json([
             'sale' => $sale,
             'items' => $items,
@@ -511,6 +605,7 @@ class TenantVentasController extends TenantController
             'payment_changes' => $paymentChanges,
             'balances' => $balances,
             'can_abonar' => (($sale['status'] ?? '') !== 'cancelled') && ((float)$balances['balance'] > 0.009),
+            'can_reverse_payments' => $canReversePayments,
             'profit' => $this->saleProfitSummary($sale),
         ]);
     }
@@ -2062,15 +2157,8 @@ class TenantVentasController extends TenantController
             return;
         }
 
-        // Abono en efectivo: exigir caja abierta antes de grabar (evita descuadre cajón vs libros).
-        if (\SoftNova\Services\PaymentMethodCatalog::affectsCash($method)) {
-            try {
-                $this->cash->assertOpenSessionForCash('registrar un abono en efectivo');
-            } catch (\RuntimeException $e) {
-                $this->respond(false, $e->getMessage(), '/app/ventas');
-                return;
-            }
-        }
+        // Abonos permitidos con caja abierta o cerrada (cobros tardíos / otros canales).
+        // El efectivo se anota en la sesión abierta o en la última cerrada (recalcula arqueo).
         
         try {
             // DDL ANTES de la TX: el constructor de SalesCreditNoteService hace
@@ -2078,6 +2166,11 @@ class TenantVentasController extends TenantController
             // corre con la TX abierta, el commit() final falla con
             // «There is no active transaction» (el abono sí queda guardado).
             $this->ensurePaymentStatusEnum();
+            try {
+                (new \SoftNova\Services\SalePaymentService($this->db))->ensureReverseSchema();
+            } catch (\Throwable $e) {
+                error_log('registerPayment schema: ' . $e->getMessage());
+            }
             $ncSvc = new \SoftNova\Services\SalesCreditNoteService($this->db);
 
             $this->db->beginTransaction();
@@ -2187,32 +2280,339 @@ class TenantVentasController extends TenantController
                 error_log('Comisiones abono ' . $paymentId . ': ' . $e->getMessage());
             }
 
-            // Solo el efectivo entra a la caja física (evita descuadre con contabilidad).
+            // Solo el efectivo entra a la caja física (abierta o última cerrada).
+            $cashNote = '';
             if (\SoftNova\Services\PaymentMethodCatalog::affectsCash($method)) {
-                $this->cash->registerIncome(
-                    $amount,
-                    'Abono: ' . $sale['invoice_number'],
+                try {
+                    $cashDesc = 'Abono: ' . $sale['invoice_number'];
+                    if ($notes !== '' && !preg_match('/^abono$/i', $notes)) {
+                        $cashDesc .= ' · ' . $notes;
+                    }
+                    $cashRes = $this->cash->registerSalePaymentIncome(
+                        $amount,
+                        $cashDesc,
+                        $paymentId
+                    );
+                    if (!$cashRes['ok']) {
+                        $cashNote = ' Aviso caja: ' . (string)($cashRes['message'] ?? 'no se anotó en cajón');
+                    } elseif (in_array((string)($cashRes['mode'] ?? ''), ['closed_session', 'no_session'], true)) {
+                        $cashNote = ' ' . (string)($cashRes['message'] ?? '');
+                    }
+                } catch (\Throwable $e) {
+                    error_log('caja abono ' . $paymentId . ': ' . $e->getMessage());
+                    $cashNote = ' (aviso caja: ' . $e->getMessage() . ')';
+                }
+            }
+            try {
+                $this->receivables->applyPayment($saleId, min($totalPaid, $netTotal), $netTotal);
+            } catch (\Throwable $e) {
+                error_log('receivables abono ' . $saleId . ': ' . $e->getMessage());
+            }
+
+            try {
+                (new \SoftNova\Services\TenantAuditService($this->db))->log(
+                    'payment',
+                    'ventas',
+                    'Abono ' . $this->formatMoney($amount) . ' en venta ' . $sale['invoice_number']
+                        . ' · ' . PaymentMethodCatalog::label($method, $this->db)
+                        . ($notes !== '' && $notes !== 'Abono' ? (' · ref: ' . $notes) : ''),
                     'sale_payment',
                     $paymentId,
-                    true
+                    [
+                        'sale_id' => $saleId,
+                        'invoice' => (string)($sale['invoice_number'] ?? ''),
+                        'amount' => $amount,
+                        'method' => $method,
+                        'balance_after' => max(0.0, $remaining),
+                    ]
                 );
+            } catch (\Throwable $e) {
+                error_log('audit abono: ' . $e->getMessage());
             }
-            $this->receivables->applyPayment($saleId, min($totalPaid, $netTotal), $netTotal);
-
-            (new \SoftNova\Services\TenantAuditService($this->db))->log(
-                'payment',
-                'ventas',
-                'Abono ' . $this->formatMoney($amount) . ' en venta ' . $sale['invoice_number'],
-                'sale_payment',
-                $paymentId
-            );
             
-            $this->respond(true, 'Abono registrado. Pendiente: ' . $this->formatMoney(max(0, $remaining)), '/app/ventas');
-        } catch (\Exception $e) {
+            $this->respond(
+                true,
+                'Abono registrado. Pendiente: ' . $this->formatMoney(max(0, $remaining)) . $cashNote,
+                '/app/ventas'
+            );
+        } catch (\Throwable $e) {
             if ($this->db->inTransaction()) {
                 $this->db->rollBack();
             }
             $this->respond(false, 'Error: ' . $e->getMessage(), '/app/ventas');
+        }
+    }
+
+    /**
+     * Revierte un abono/pago de venta (error humano):
+     * soft-delete (trazabilidad), contabilidad, cajón en sesión original, CxC y comisiones.
+     */
+    private function reversePayment(): void
+    {
+        if (!$this->validateCsrfOrFail('/app/ventas')) {
+            return;
+        }
+
+        $paymentId = (int)$this->request->post('payment_id', 0);
+        $reason = trim((string)$this->request->post('reason', ''));
+        if ($paymentId <= 0) {
+            $this->respond(false, 'Abono no válido', '/app/ventas');
+            return;
+        }
+        $reasonLen = function_exists('mb_strlen') ? mb_strlen($reason) : strlen($reason);
+        if ($reason === '' || $reasonLen < 3) {
+            $this->respond(false, 'Indique el motivo de la reversión (mín. 3 caracteres)', '/app/ventas');
+            return;
+        }
+        if ($reasonLen > 240) {
+            $reason = function_exists('mb_substr') ? mb_substr($reason, 0, 240) : substr($reason, 0, 240);
+        }
+
+        try {
+            $this->ensurePaymentStatusEnum();
+            try {
+                $paySvc = new \SoftNova\Services\SalePaymentService($this->db);
+                if (!$paySvc->ensureReverseSchema()) {
+                    throw new \RuntimeException(
+                        'No se pudo crear la columna status en sale_payments. Revise permisos ALTER en MySQL.'
+                    );
+                }
+            } catch (\Throwable $schemaErr) {
+                $this->respond(
+                    false,
+                    'No se pudo preparar la base para revertir abonos: ' . $schemaErr->getMessage(),
+                    '/app/ventas'
+                );
+                return;
+            }
+            $ncSvc = new \SoftNova\Services\SalesCreditNoteService($this->db);
+
+            $payment = $this->query(
+                "SELECT p.*, s.invoice_number, s.status AS sale_status, s.payment_method AS sale_payment_method
+                 FROM sale_payments p
+                 INNER JOIN sales s ON s.id = p.sale_id
+                 WHERE p.id = ?
+                 LIMIT 1",
+                [$paymentId]
+            )->fetch();
+            if (!$payment) {
+                $this->respond(false, 'Abono no encontrado', '/app/ventas');
+                return;
+            }
+            if (($payment['sale_status'] ?? '') === 'cancelled') {
+                $this->respond(false, 'No se puede revertir abonos de una venta cancelada', '/app/ventas');
+                return;
+            }
+            if (strtolower((string)($payment['status'] ?? 'active')) === 'reversed') {
+                $this->respond(false, 'Este abono ya fue revertido', '/app/ventas');
+                return;
+            }
+
+            $saleId = (int)$payment['sale_id'];
+            $amount = round((float)($payment['amount'] ?? 0), 2);
+            $method = PaymentMethodCatalog::normalize((string)($payment['payment_method'] ?? 'cash'));
+            $invoice = (string)($payment['invoice_number'] ?? ('#' . $saleId));
+            $isCash = PaymentMethodCatalog::affectsCash($method);
+            $acctReason = 'Reverso abono ' . $invoice . ': ' . $reason;
+
+            if ($amount <= 0.009) {
+                $this->respond(false, 'El abono no tiene monto reversible', '/app/ventas');
+                return;
+            }
+
+            // Cancelar cola contable pendiente ANTES de invalidar el pago.
+            try {
+                $this->accounting->cancelPending(
+                    'post_sale_payment',
+                    'sale_payment',
+                    $paymentId,
+                    'Cancelado: abono revertido · ' . $reason
+                );
+            } catch (\Throwable $e) {
+                error_log('cancelPending reverse payment: ' . $e->getMessage());
+            }
+
+            // Contabilidad: si falla (periodo cerrado, sin asiento), encolar y seguir.
+            $acctWarning = '';
+            try {
+                $this->accounting->reverseSource('sale_payment', $paymentId, $acctReason);
+            } catch (\Throwable $e) {
+                $acctWarning = $e->getMessage();
+                error_log('reverseSource sale_payment ' . $paymentId . ': ' . $acctWarning);
+                try {
+                    $this->accounting->enqueuePending(
+                        'reverse_source',
+                        'sale_payment',
+                        $paymentId,
+                        $acctWarning,
+                        ['reason' => $acctReason]
+                    );
+                } catch (\Throwable $e2) {
+                }
+            }
+
+            try {
+                (new \SoftNova\Services\CommissionService($this->db))->cancelForPayment($paymentId);
+            } catch (\Throwable $e) {
+                error_log('Comisiones reverse payment ' . $paymentId . ': ' . $e->getMessage());
+            }
+
+            $cashResult = ['ok' => true, 'mode' => 'n/a', 'message' => '', 'session_id' => 0];
+            if ($isCash) {
+                try {
+                    $cashResult = $this->cash->reverseSalePaymentCash(
+                        $paymentId,
+                        $amount,
+                        $invoice,
+                        $reason,
+                        true
+                    );
+                } catch (\Throwable $e) {
+                    $cashResult = [
+                        'ok' => false,
+                        'mode' => 'exception',
+                        'message' => $e->getMessage(),
+                        'session_id' => 0,
+                    ];
+                }
+                if (!$cashResult['ok']) {
+                    $this->respond(
+                        false,
+                        'No se pudo ajustar el cajón: ' . (string)($cashResult['message'] ?? 'error'),
+                        '/app/ventas'
+                    );
+                    return;
+                }
+            }
+
+            $this->db->beginTransaction();
+            try {
+                $alive = $this->query(
+                    "SELECT id, COALESCE(status,'active') AS status
+                     FROM sale_payments WHERE id = ? AND sale_id = ? FOR UPDATE",
+                    [$paymentId, $saleId]
+                )->fetch();
+                if (!$alive) {
+                    throw new \RuntimeException('El abono ya no existe.');
+                }
+                if ((string)($alive['status'] ?? '') === 'reversed') {
+                    throw new \RuntimeException('Este abono ya fue revertido.');
+                }
+
+                try {
+                    $this->query(
+                        "UPDATE sale_payments
+                         SET status = 'reversed',
+                             reversed_at = NOW(),
+                             reversed_by = ?,
+                             reversed_reason = ?
+                         WHERE id = ?",
+                        [
+                            (int)($_SESSION['tenant_user_id'] ?? 0) ?: null,
+                            $reason,
+                            $paymentId,
+                        ]
+                    );
+                } catch (\Throwable $updErr) {
+                    // Fallback si faltan columnas auxiliares.
+                    $this->query(
+                        "UPDATE sale_payments SET status = 'reversed' WHERE id = ?",
+                        [$paymentId]
+                    );
+                    error_log('reverse payment aux cols: ' . $updErr->getMessage());
+                }
+
+                $left = (int)$this->query(
+                    "SELECT COUNT(*) FROM sale_payments
+                     WHERE sale_id = ? AND COALESCE(status,'active') = 'active'",
+                    [$saleId]
+                )->fetchColumn();
+                $salePm = strtolower((string)($payment['sale_payment_method'] ?? ''));
+                if ($left === 0 && ($salePm === 'credit' || $salePm === '' || $salePm === 'mixed' || $salePm === 'cash')) {
+                    // Si era crédito (o pago inicial en efectivo sobre crédito), reabrir medio crédito.
+                    $terms = '';
+                    try {
+                        $terms = strtolower((string)$this->query(
+                            "SELECT COALESCE(payment_terms,'cash') FROM sales WHERE id = ?",
+                            [$saleId]
+                        )->fetchColumn());
+                    } catch (\Throwable $e) {
+                    }
+                    if ($salePm === 'credit' || $salePm === 'mixed' || $salePm === '' || ($terms !== '' && $terms !== 'cash')) {
+                        $this->query(
+                            "UPDATE sales SET payment_method = 'credit'
+                             WHERE id = ? AND COALESCE(status,'') <> 'cancelled'",
+                            [$saleId]
+                        );
+                    }
+                }
+
+                if ($this->db->inTransaction()) {
+                    $this->db->commit();
+                }
+            } catch (\Throwable $e) {
+                if ($this->db->inTransaction()) {
+                    $this->db->rollBack();
+                }
+                $this->respond(false, 'No se pudo marcar el abono como revertido: ' . $e->getMessage(), '/app/ventas');
+                return;
+            }
+
+            $balancesAfter = ['balance' => 0.0, 'paid' => 0.0, 'net_total' => 0.0];
+            try {
+                $ncSvc->syncReceivable($saleId);
+                $balancesAfter = $ncSvc->saleBalances($saleId);
+            } catch (\Throwable $e) {
+                error_log('syncReceivable reverse payment ' . $saleId . ': ' . $e->getMessage());
+            }
+
+            try {
+                (new \SoftNova\Services\TenantAuditService($this->db))->log(
+                    'payment_reverse',
+                    'ventas',
+                    'Reverso abono ' . $this->formatMoney($amount) . ' en venta ' . $invoice
+                        . ' · ' . PaymentMethodCatalog::label($method, $this->db)
+                        . ' · ' . $reason
+                        . (($cashResult['mode'] ?? '') !== 'n/a' && ($cashResult['mode'] ?? '') !== ''
+                            ? (' · caja:' . (string)$cashResult['mode'])
+                            : ''),
+                    'sale_payment',
+                    $paymentId,
+                    [
+                        'sale_id' => $saleId,
+                        'invoice' => $invoice,
+                        'amount' => $amount,
+                        'method' => $method,
+                        'reason' => $reason,
+                        'cash' => $cashResult,
+                        'accounting_warning' => $acctWarning,
+                        'balance_after' => (float)($balancesAfter['balance'] ?? 0),
+                        'paid_after' => (float)($balancesAfter['paid'] ?? 0),
+                    ]
+                );
+            } catch (\Throwable $e) {
+                error_log('audit reverse payment: ' . $e->getMessage());
+            }
+
+            $pending = (float)($balancesAfter['balance'] ?? 0);
+            $extra = '';
+            if ($isCash && ($cashResult['message'] ?? '') !== '') {
+                $extra = ' ' . (string)$cashResult['message'];
+            }
+            if ($acctWarning !== '') {
+                $extra .= ' Contabilidad pendiente de sincronizar: ' . $acctWarning;
+            }
+            $this->respond(
+                true,
+                'Abono revertido. Pendiente de la venta: ' . $this->formatMoney(max(0.0, $pending)) . $extra,
+                '/app/ventas'
+            );
+        } catch (\Throwable $e) {
+            if ($this->db->inTransaction()) {
+                $this->db->rollBack();
+            }
+            error_log('reversePayment fatal: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            $this->respond(false, 'Error al revertir abono: ' . $e->getMessage(), '/app/ventas');
         }
     }
 
@@ -2233,7 +2633,9 @@ class TenantVentasController extends TenantController
         }
         $rows = $this->query(
             "SELECT id, amount, payment_method, notes, payment_date
-             FROM sale_payments WHERE sale_id = ? ORDER BY id ASC",
+             FROM sale_payments
+             WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'
+             ORDER BY id ASC",
             [$saleId]
         )->fetchAll();
         $splits = [];
@@ -2301,7 +2703,9 @@ class TenantVentasController extends TenantController
 
         $label = (string)($sale['invoice_number'] ?? ('#' . $saleId));
         $oldRows = $this->query(
-            "SELECT id, amount, payment_method FROM sale_payments WHERE sale_id = ? ORDER BY id",
+            "SELECT id, amount, payment_method FROM sale_payments
+             WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'
+             ORDER BY id",
             [$saleId]
         )->fetchAll();
         $oldCash = 0.0;
@@ -2409,7 +2813,12 @@ class TenantVentasController extends TenantController
         $newPaymentIds = [];
         try {
             $this->db->beginTransaction();
-            $this->query("DELETE FROM sale_payments WHERE sale_id = ?", [$saleId]);
+            // Solo reemplaza pagos vigentes; conserva abonos revertidos (auditoría/cierres).
+            $this->query(
+                "DELETE FROM sale_payments
+                 WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'",
+                [$saleId]
+            );
             foreach ($plan['splits'] as $split) {
                 $this->query(
                     "INSERT INTO sale_payments (sale_id, amount, payment_method, notes, user_id)

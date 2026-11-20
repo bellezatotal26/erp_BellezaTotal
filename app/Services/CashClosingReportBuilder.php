@@ -530,6 +530,7 @@ class CashClosingReportBuilder
                 "SELECT sale_id, amount, payment_method, notes
                  FROM sale_payments
                  WHERE sale_id IN ($ph)
+                   AND COALESCE(status, 'active') = 'active'
                  ORDER BY id ASC"
             );
             $st->execute($idList);
@@ -956,6 +957,7 @@ class CashClosingReportBuilder
             $isIncome = (($mov['type'] ?? '') === 'income');
             $isNc = $rt === 'sale_credit_note';
             $isAbono = $rt === 'sale_payment';
+            $isAbonoReverse = $rt === 'sale_payment_reverse';
             $isCashSaleLink = in_array($rt, $saleLinkedAlways, true);
 
             if ($isCashSaleLink) {
@@ -974,6 +976,11 @@ class CashClosingReportBuilder
                         }
                     }
                 }
+            }
+
+            // Abono revertido + su reverso: no listar (el neto ya es 0 en caja).
+            if (!empty($mov['_hide_reversed_pair']) || $isAbonoReverse) {
+                continue;
             }
 
             // Abono real en cajón (cash_movements.sale_payment): siempre listar.
@@ -1017,6 +1024,14 @@ class CashClosingReportBuilder
                 $abonoMethod = trim((string)($mov['payment_method'] ?? ''));
                 $medio = $abonoMethod !== ''
                     ? PaymentMethodCatalog::label($abonoMethod)
+                    : 'Caja';
+            } elseif ($isAbonoReverse) {
+                $tipo = 'Reverso abono';
+                $flags = ['Reverso'];
+                $bg = '#FEF2F2';
+                $revMethod = trim((string)($mov['payment_method'] ?? ''));
+                $medio = $revMethod !== ''
+                    ? PaymentMethodCatalog::label($revMethod)
                     : 'Caja';
             } elseif ($isCashSaleLink && $isIncome) {
                 $tipo = 'Cobro caja';

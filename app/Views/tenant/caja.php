@@ -735,7 +735,7 @@ $canCreateCustomer = \SoftNova\Core\TenantMiddleware::canDo('create', 'clientes'
                             <?php endif; ?>
                             <?php if ($cajaCanAbonar): ?>
                                 <button type="button"
-                                    onclick="openPaymentModal(<?php echo (int)$sale['id']; ?>,<?php echo (float)$cajaSaleTot; ?>,<?php echo (float)$cajaPaidAmt; ?>,<?php echo (float)$cajaNcTot; ?>)"
+                                    onclick="openPaymentModal(<?php echo (int)$sale['id']; ?>,<?php echo (float)$cajaSaleTot; ?>,<?php echo (float)$cajaPaidAmt; ?>,<?php echo (float)$cajaNcTot; ?>, '<?php echo htmlspecialchars((string)($sale['invoice_number'] ?? ''), ENT_QUOTES); ?>')"
                                     class="btn btn-sm btn-success" title="Registrar abono · pendiente <?php echo htmlspecialchars(fmt($cajaBalance, $currency)); ?>">
                                     Abonar
                                 </button>
@@ -1727,8 +1727,34 @@ if ($canLoanFromCaja):
             <p id="payInfo" style="margin-bottom:10px;"></p>
             <div class="form-group"><label>Monto *</label><input type="text" name="amount" id="payAmount" class="form-control money-input" data-money="1" inputmode="decimal" required placeholder="0"></div>
             <div class="form-group"><label>Método</label><select name="payment_method" class="form-control" data-custom-other="payment_method"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></select></div>
-            <div class="form-group"><label>Notas</label><input type="text" name="notes" class="form-control" placeholder="Abono"></div>
+            <div class="form-group"><label>Notas / referencia</label><input type="text" name="notes" class="form-control" placeholder="Ej: transferencia #123"></div>
             <div class="modal-footer"><button type="button" class="btn btn-secondary" onclick="document.getElementById('paymentModal').style.display='none'">Cancelar</button><button type="submit" class="btn btn-success">Registrar Abono</button></div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal revertir abono -->
+<div id="reversePaymentModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content neumorphic" style="max-width:420px;">
+        <div class="modal-header">
+            <h3>Revertir abono</h3>
+            <button type="button" class="modal-close" onclick="document.getElementById('reversePaymentModal').style.display='none'">&times;</button>
+        </div>
+        <form method="POST" action="<?php echo $ventasBase; ?>?action=reverse_payment" data-ajax="true" id="reversePaymentForm">
+            <?php echo \SoftNova\Core\csrf_field(); ?>
+            <input type="hidden" name="payment_id" id="reversePayId" value="">
+            <p id="reversePayInfo" style="margin-bottom:10px;font-size:13px;"></p>
+            <div class="form-group">
+                <label>Motivo *</label>
+                <textarea name="reason" id="reversePayReason" class="form-control" rows="3" maxlength="240" required placeholder="Ej: Abono cargado a la factura equivocada"></textarea>
+            </div>
+            <p style="font-size:12px;color:var(--color-text-secondary);margin:0 0 10px;">
+                Se anula el pago, se reabre el saldo de la venta y se ajustan contabilidad / cajón (si fue efectivo).
+            </p>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('reversePaymentModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn btn-danger">Confirmar reversión</button>
+            </div>
         </form>
     </div>
 </div>
