@@ -391,6 +391,13 @@ $canCreateCustomer = \SoftNova\Core\TenantMiddleware::canDo('create', 'clientes'
                         <?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?>
                     </select>
                 </div>
+                <div class="form-group" style="margin:0;min-width:130px;display:none;" id="posCardOriginWrap">
+                    <label style="font-size:12px;" for="posCardOrigin">Tarjeta / link</label>
+                    <select id="posCardOrigin" class="form-control" title="Nacional (por defecto) o Internacional para comisión Bold">
+                        <option value="national" selected>Nacional</option>
+                        <option value="international">Internacional</option>
+                    </select>
+                </div>
                 <label class="pos-mixed-toggle" for="posMixedPay" style="display:inline-flex;align-items:center;gap:6px;margin:0 4px 2px;font-size:13px;cursor:pointer;user-select:none;padding:6px 10px;border:1px solid var(--color-border);border-radius:8px;background:var(--bg-input,#f8fafc);">
                     <input type="checkbox" id="posMixedPay" style="width:16px;height:16px;">
                     Pago mixto
@@ -1783,6 +1790,13 @@ if ($canLoanFromCaja):
                     <select name="payment_method" id="editPayMethodSelect" class="form-control" data-custom-other="payment_method">
                         <?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?>
                     </select>
+                    <div id="editPayCardOriginWrap" style="margin-top:8px;display:none;">
+                        <label style="font-size:12px;">Origen tarjeta / link</label>
+                        <select name="card_origin" id="editPayCardOrigin" class="form-control">
+                            <option value="national" selected>Nacional</option>
+                            <option value="international">Internacional</option>
+                        </select>
+                    </div>
                 </div>
                 <div id="editPayMixedWrap" style="display:none;">
                     <div id="editPayMixedRows"></div>

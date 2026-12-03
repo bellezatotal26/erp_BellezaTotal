@@ -602,6 +602,256 @@ function productCostHistoryHtml(rows, moneyVal) {
     return h;
 }
 
+/* ---- Trazabilidad del producto: filtros (búsqueda, fechas, tipo) y orden asc/desc de Movimientos ---- */
+function invMovNorm(s) {
+    var t = String(s == null ? '' : s).toLowerCase();
+    if (t.normalize) t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return t;
+}
+
+/** Calcula una sola vez lo que se muestra, filtra y ordena de cada movimiento. */
+function invMovPrepare(x) {
+    var isRelatedSub = Number(x.related_substitution) === 1;
+    var isRelatedOrigin = Number(x.related_loan_origin) === 1;
+    var hasSub = Number(x.has_substitution) === 1;
+    var t = x.type === 'in' ? 'Entrada' : (x.type === 'out' ? 'Salida' : 'Ajuste');
+    var bc = x.type === 'in' ? 'badge-success' : (x.type === 'out' ? 'badge-danger' : 'badge-warning');
+    if (isRelatedSub) {
+        t = 'Cambio';
+        bc = 'badge-warning';
+    } else if (isRelatedOrigin) {
+        t = 'Origen';
+        bc = 'badge-secondary';
+    } else if (hasSub) {
+        t = 'Salida';
+        bc = 'badge-danger';
+    }
+    var dateLines = Array.isArray(x.trace_date_lines) ? x.trace_date_lines : [];
+    var whenHtml = '';
+    if (dateLines.length && String(x.invoice_uploaded_at || '').trim() !== '') {
+        dateLines.forEach(function(dl) {
+            var isConfirm = String(dl.label || '') === 'Confirmación / ingreso';
+            var lineCls = isConfirm ? ' class="trace-date-confirm"' : '';
+            var labelColor = isConfirm ? '#059669' : 'var(--color-text-secondary)';
+            whenHtml += '<div' + lineCls + ' style="line-height:1.35;"><strong style="font-size:10px;color:'
+                + labelColor + ';">'
+                + esc(dl.label || '') + '</strong><br>' + esc(dl.value || '') + '</div>';
+        });
+    } else {
+        whenHtml = esc(String(x.display_at || x.created_at || x.movement_date || '').substr(0, 19));
+    }
+    var originTxt = String(x.origin_label || x.reference_type || 'Movimiento');
+    var origin = esc(originTxt);
+    var relTxt = '';
+    if (isRelatedSub || isRelatedOrigin) {
+        var relCode = String(x.related_product_code || '').trim();
+        var relName = String(x.related_product_name || '').trim();
+        if (relCode || relName) {
+            relTxt = relCode + ' ' + relName;
+            origin += '<div style="font-size:11px;color:var(--color-text-secondary);margin-top:2px;">'
+                + esc(relCode || '') + (relCode && relName ? ' · ' : '') + esc(relName || '')
+                + '</div>';
+        }
+    } else if (hasSub) {
+        origin += '<div style="font-size:11px;color:var(--dmc-B45309, #B45309);margin-top:2px;">con cambio de referencia</div>';
+    }
+    var detail = x.motive || x.notes || '-';
+    if (x.user_name) detail += (detail && detail !== '-' ? ' · ' : '') + x.user_name;
+    var qtyCell = (x.quantity != null ? x.quantity : '—');
+    if (Number(x.affects_local_stock) === 0) {
+        qtyCell = '<span title="No altera el stock de este SKU">' + qtyCell + '*</span>';
+    }
+
+    // Fecha ISO (YYYY-MM-DD HH:MM) para filtrar y ordenar: se toma de lo que se muestra (dd/mm/yyyy [hh:mm]).
+    var iso = '';
+    var dm = /(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/.exec(String(x.display_at || ''));
+    if (dm) {
+        iso = dm[3] + '-' + dm[2] + '-' + dm[1] + ' ' + (dm[4] ? dm[4] + ':' + dm[5] : '00:00');
+    } else {
+        iso = String(x.movement_date || x.created_at || '').replace('T', ' ').substr(0, 16);
+    }
+    var qtyNum = parseFloat(x.quantity);
+    var whenTxt = (dateLines.length && String(x.invoice_uploaded_at || '').trim() !== '')
+        ? dateLines.map(function(dl) { return (dl.label ? dl.label + ': ' : '') + (dl.value || ''); }).join(' | ')
+        : String(x.display_at || x.created_at || x.movement_date || '').substr(0, 19);
+    return {
+        whenTxt: whenTxt,
+        originPlain: (originTxt + (relTxt ? ' · ' + relTxt.trim() : '')).trim(),
+        t: t,
+        rowStyle: (isRelatedSub || isRelatedOrigin || hasSub) ? ' style="background:rgba(245,158,11,.08);"' : '',
+        badge: bc,
+        whenHtml: whenHtml,
+        originHtml: origin,
+        detail: String(detail),
+        qtyCell: qtyCell,
+        qtyNum: isNaN(qtyNum) ? 0 : qtyNum,
+        iso: iso,
+        sortOrigin: invMovNorm(originTxt + ' ' + relTxt),
+        hay: invMovNorm([originTxt, relTxt, detail, x.reference_type, x.reference_id, x.notes, x.motive, x.user_name,
+            t, x.quantity, x.display_at, iso].join(' '))
+    };
+}
+
+function invMovTh(key, label) {
+    return '<th data-sort="' + key + '" onclick="invMovSort(\'' + key + '\')" style="cursor:pointer;user-select:none;white-space:nowrap;" '
+        + 'title="Clic para ordenar (asc / desc / original)">' + label
+        + ' <span class="inv-mov-ind" style="font-size:10px;opacity:.5;">⇅</span></th>';
+}
+
+function invMovToolbarHtml() {
+    return '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 8px;">'
+        + '<input type="search" id="invMovSearch" class="form-control" style="flex:1;min-width:180px;" autocomplete="off" '
+        + 'placeholder="Buscar por origen, detalle, usuario, factura…" oninput="invMovSet(\'q\', this.value)">'
+        + '<label style="font-size:12px;display:flex;align-items:center;gap:4px;margin:0;">Desde '
+        + '<input type="date" id="invMovFrom" class="form-control" style="width:auto;" onchange="invMovSet(\'from\', this.value)"></label>'
+        + '<label style="font-size:12px;display:flex;align-items:center;gap:4px;margin:0;">Hasta '
+        + '<input type="date" id="invMovTo" class="form-control" style="width:auto;" onchange="invMovSet(\'to\', this.value)"></label>'
+        + '<select id="invMovType" class="form-control" style="width:auto;" onchange="invMovSet(\'type\', this.value)">'
+        + '<option value="">Todos los tipos</option><option value="Entrada">Entrada</option><option value="Salida">Salida</option>'
+        + '<option value="Ajuste">Ajuste</option><option value="Cambio">Cambio</option><option value="Origen">Origen</option></select>'
+        + '<button type="button" class="btn btn-sm btn-secondary" onclick="invMovClear()">Limpiar</button>'
+        + '<button type="button" class="btn btn-sm btn-success" onclick="invMovExport()" '
+        + 'title="Descarga los movimientos que se ven (con el filtro y el orden actuales)">Exportar a Excel</button>'
+        + '</div>';
+}
+
+function invMovVisible() {
+    var st = window._invMov;
+    if (!st) return [];
+    var tokens = invMovNorm(st.q).split(/\s+/).filter(Boolean);
+    var list = st.rows.map(function(r, i) { return { r: r, i: i }; });
+    list = list.filter(function(o) {
+        var r = o.r;
+        if (st.type && r.t !== st.type) return false;
+        var d = r.iso.substr(0, 10);
+        if (st.from && (!d || d < st.from)) return false;
+        if (st.to && (!d || d > st.to)) return false;
+        for (var k = 0; k < tokens.length; k++) {
+            if (r.hay.indexOf(tokens[k]) === -1) return false;
+        }
+        return true;
+    });
+    if (st.key) {
+        var val = function(r) {
+            switch (st.key) {
+                case 'date': return r.iso;
+                case 'origin': return r.sortOrigin;
+                case 'type': return r.t;
+                case 'qty': return r.qtyNum;
+                case 'detail': return invMovNorm(r.detail);
+            }
+            return '';
+        };
+        list.sort(function(a, b) {
+            var va = val(a.r), vb = val(b.r);
+            var c = (typeof va === 'string') ? va.localeCompare(vb, 'es', { numeric: true }) : (va - vb);
+            return c !== 0 ? c * st.dir : (a.i - b.i);
+        });
+    }
+    return list.map(function(o) { return o.r; });
+}
+
+function invMovRowsHtml() {
+    var list = invMovVisible();
+    if (!list.length) {
+        return '<tr><td colspan="5" style="text-align:center;color:var(--color-text-secondary);padding:14px;">Sin movimientos con esos filtros</td></tr>';
+    }
+    var h = '';
+    list.forEach(function(r) {
+        h += '<tr' + r.rowStyle + '>';
+        h += '<td style="white-space:nowrap;font-size:12px;">' + r.whenHtml + '</td>';
+        h += '<td style="font-size:12px;">' + r.originHtml + '</td>';
+        h += '<td><span class="badge ' + r.badge + '">' + r.t + '</span></td>';
+        h += '<td>' + r.qtyCell + '</td>';
+        h += '<td style="font-size:12px;max-width:320px;">' + esc(r.detail) + '</td></tr>';
+    });
+    return h;
+}
+
+function invMovRefresh() {
+    var st = window._invMov;
+    if (!st) return;
+    var body = document.getElementById('invMovBody');
+    if (body) body.innerHTML = invMovRowsHtml();
+    var cnt = document.getElementById('invMovCount');
+    if (cnt) {
+        var shown = invMovVisible().length;
+        cnt.textContent = shown === st.rows.length ? String(st.rows.length) : (shown + ' de ' + st.rows.length);
+    }
+    document.querySelectorAll('#invMovTable thead th[data-sort]').forEach(function(th) {
+        var ind = th.querySelector('.inv-mov-ind');
+        if (!ind) return;
+        var active = th.dataset.sort === st.key;
+        ind.textContent = active ? (st.dir === 1 ? '▲' : '▼') : '⇅';
+        ind.style.opacity = active ? '1' : '.5';
+    });
+}
+
+/** Descarga en Excel los movimientos visibles (filtro y orden actuales). */
+function invMovExport() {
+    var st = window._invMov;
+    if (!st) return;
+    var list = invMovVisible();
+    if (!list.length) {
+        if (typeof showAlert === 'function') showAlert('No hay movimientos para exportar', 'warning');
+        return;
+    }
+    var payload = list.map(function(r) {
+        return { when: r.whenTxt, type: r.t, origin: r.originPlain, qty: r.qtyNum, detail: r.detail };
+    });
+    var form = document.createElement('form');
+    form.method = 'POST';
+    form.action = (window.invRouteBase || '') + '?action=movements_export';
+    form.style.display = 'none';
+    var add = function(name, value) {
+        var inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = name;
+        inp.value = value;
+        form.appendChild(inp);
+    };
+    add('csrf_token', window.invCsrf || '');
+    add('_token', window.invCsrf || '');
+    add('product_name', (st.product && st.product.name) || '');
+    add('product_code', (st.product && st.product.code) || '');
+    add('rows', JSON.stringify(payload));
+    document.body.appendChild(form);
+    form.submit();
+    setTimeout(function() { document.body.removeChild(form); }, 1500);
+}
+
+function invMovSet(field, value) {
+    if (!window._invMov) return;
+    window._invMov[field] = String(value || '');
+    invMovRefresh();
+}
+
+function invMovClear() {
+    var st = window._invMov;
+    if (!st) return;
+    st.q = ''; st.from = ''; st.to = ''; st.type = '';
+    ['invMovSearch', 'invMovFrom', 'invMovTo', 'invMovType'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    invMovRefresh();
+}
+
+function invMovSort(key) {
+    var st = window._invMov;
+    if (!st) return;
+    if (st.key !== key) {
+        st.key = key;
+        st.dir = 1;
+    } else if (st.dir === 1) {
+        st.dir = -1;
+    } else {
+        st.key = '';
+        st.dir = 1;
+    }
+    invMovRefresh();
+}
+
 function viewDetail(id) {
     fetch(window.invRouteDetail + '&id=' + id, {
         headers: { 'X-Requested-With': 'XMLHttpRequest' }
@@ -642,67 +892,17 @@ function viewDetail(id) {
             });
             h += '</ul>';
         }
-        h += '<h4>Movimientos (' + m.length + ')</h4>';
+        h += '<h4>Movimientos (<span id="invMovCount">' + m.length + '</span>)</h4>';
         if (m.length === 0) {
+            window._invMov = null;
             h += '<p style="text-align:center;color:var(--color-text-secondary);">Sin movimientos</p>';
         } else {
-            h += '<table><thead><tr><th>Fecha</th><th>Origen</th><th>Tipo</th><th>Cant</th><th>Detalle</th></tr></thead><tbody>';
-            m.forEach(function(x) {
-                var isRelatedSub = Number(x.related_substitution) === 1;
-                var isRelatedOrigin = Number(x.related_loan_origin) === 1;
-                var hasSub = Number(x.has_substitution) === 1;
-                var t = x.type === 'in' ? 'Entrada' : (x.type === 'out' ? 'Salida' : 'Ajuste');
-                var bc = x.type === 'in' ? 'badge-success' : (x.type === 'out' ? 'badge-danger' : 'badge-warning');
-                if (isRelatedSub) {
-                    t = 'Cambio';
-                    bc = 'badge-warning';
-                } else if (isRelatedOrigin) {
-                    t = 'Origen';
-                    bc = 'badge-secondary';
-                } else if (hasSub) {
-                    t = 'Salida';
-                    bc = 'badge-danger';
-                }
-                var dateLines = Array.isArray(x.trace_date_lines) ? x.trace_date_lines : [];
-                var whenHtml = '';
-                if (dateLines.length && String(x.invoice_uploaded_at || '').trim() !== '') {
-                    dateLines.forEach(function(dl) {
-                        var isConfirm = String(dl.label || '') === 'Confirmación / ingreso';
-                        var lineCls = isConfirm ? ' class="trace-date-confirm"' : '';
-                        var labelColor = isConfirm ? '#059669' : 'var(--color-text-secondary)';
-                        whenHtml += '<div' + lineCls + ' style="line-height:1.35;"><strong style="font-size:10px;color:'
-                            + labelColor + ';">'
-                            + esc(dl.label || '') + '</strong><br>' + esc(dl.value || '') + '</div>';
-                    });
-                } else {
-                    whenHtml = esc(String(x.display_at || x.created_at || x.movement_date || '').substr(0, 19));
-                }
-                var origin = x.origin_label || x.reference_type || 'Movimiento';
-                if (isRelatedSub || isRelatedOrigin) {
-                    var relCode = String(x.related_product_code || '').trim();
-                    var relName = String(x.related_product_name || '').trim();
-                    if (relCode || relName) {
-                        origin += '<div style="font-size:11px;color:var(--color-text-secondary);margin-top:2px;">'
-                            + esc(relCode || '') + (relCode && relName ? ' · ' : '') + esc(relName || '')
-                            + '</div>';
-                    }
-                } else if (hasSub) {
-                    origin += '<div style="font-size:11px;color:var(--dmc-B45309, #B45309);margin-top:2px;">con cambio de referencia</div>';
-                }
-                var detail = x.motive || x.notes || '-';
-                if (x.user_name) detail += (detail && detail !== '-' ? ' · ' : '') + x.user_name;
-                var qtyCell = (x.quantity != null ? x.quantity : '—');
-                if (Number(x.affects_local_stock) === 0) {
-                    qtyCell = '<span title="No altera el stock de este SKU">' + qtyCell + '*</span>';
-                }
-                h += '<tr' + (isRelatedSub || isRelatedOrigin || hasSub ? ' style="background:rgba(245,158,11,.08);"' : '') + '>';
-                h += '<td style="white-space:nowrap;font-size:12px;">' + whenHtml + '</td>';
-                h += '<td style="font-size:12px;">' + origin + '</td>';
-                h += '<td><span class="badge ' + bc + '">' + t + '</span></td>';
-                h += '<td>' + qtyCell + '</td>';
-                h += '<td style="font-size:12px;max-width:320px;">' + esc(detail) + '</td></tr>';
-            });
-            h += '</tbody></table>';
+            window._invMov = { rows: m.map(invMovPrepare), q: '', from: '', to: '', type: '', key: '', dir: 1,
+                              product: { name: p.name || '', code: p.code || '' } };
+            h += invMovToolbarHtml();
+            h += '<table id="invMovTable"><thead><tr>' + invMovTh('date', 'Fecha') + invMovTh('origin', 'Origen')
+                + invMovTh('type', 'Tipo') + invMovTh('qty', 'Cant') + invMovTh('detail', 'Detalle')
+                + '</tr></thead><tbody id="invMovBody">' + invMovRowsHtml() + '</tbody></table>';
         }
 
         var purchases = d.purchases || [];

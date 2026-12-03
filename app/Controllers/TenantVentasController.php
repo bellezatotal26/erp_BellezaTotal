@@ -243,6 +243,7 @@ class TenantVentasController extends TenantController
         }
         $this->ensurePaymentStatusEnum();
         $sales = $this->hydrateSalePaymentBalances($sales);
+        $sales = $this->annotateComodinLines($sales);
         
         [$sumFrom, $sumTo] = $this->salesSummaryRange();
         try {
@@ -338,10 +339,14 @@ class TenantVentasController extends TenantController
             $recordStatus = 'active';
         }
 
+        $comodin = trim((string)$this->request->get('comodin', '')) === '1' ? '1' : '';
+
         $base['customer_id'] = $customerId;
         $base['payment_method'] = $paymentMethod;
         $base['record_status'] = $recordStatus;
+        $base['comodin'] = $comodin;
         $base['query'] = array_filter([
+            'comodin' => $comodin !== '' ? $comodin : null,
             'q' => $base['q'] !== '' ? $base['q'] : null,
             'from' => $base['from'] !== '' ? $base['from'] : null,
             'to' => $base['to'] !== '' ? $base['to'] : null,
@@ -356,6 +361,47 @@ class TenantVentasController extends TenantController
         ], static fn($v) => $v !== null && $v !== '');
 
         return $base;
+    }
+
+    /**
+     * Agrega `comodin_lines` (nombre libre, cantidad y subtotal) a las ventas del listado que
+     * incluyen el producto comodín, para poder identificarlas sin abrir el detalle.
+     *
+     * @param list<array<string,mixed>> $sales
+     * @return list<array<string,mixed>>
+     */
+    private function annotateComodinLines(array $sales): array
+    {
+        $ids = array_values(array_filter(array_map(static fn($s) => (int)($s['id'] ?? 0), $sales)));
+        if ($ids === []) {
+            return $sales;
+        }
+        try {
+            $ph = implode(',', array_fill(0, count($ids), '?'));
+            $rows = $this->query(
+                "SELECT si.sale_id, si.product_name, si.quantity, si.subtotal
+                 FROM sale_items si
+                 INNER JOIN products pr ON pr.id = si.product_id
+                 WHERE UPPER(pr.code) = ? AND si.sale_id IN ($ph)
+                 ORDER BY si.id",
+                array_merge([\SoftNova\Services\OpenItemProduct::CODE], $ids)
+            )->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+        } catch (\Throwable $e) {
+            return $sales;
+        }
+        $bySale = [];
+        foreach ($rows as $r) {
+            $bySale[(int)$r['sale_id']][] = [
+                'name' => (string)($r['product_name'] ?? ''),
+                'qty' => (float)($r['quantity'] ?? 0),
+                'subtotal' => (float)($r['subtotal'] ?? 0),
+            ];
+        }
+        foreach ($sales as &$s) {
+            $s['comodin_lines'] = $bySale[(int)($s['id'] ?? 0)] ?? [];
+        }
+        unset($s);
+        return $sales;
     }
 
     /** @return array{whereSql:string,params:list<mixed>} */
@@ -419,6 +465,13 @@ class TenantVentasController extends TenantController
         if (($filters['payment_method'] ?? '') !== '') {
             $where[] = 's.payment_method = ?';
             $params[] = $filters['payment_method'];
+        }
+        if (($filters['comodin'] ?? '') === '1') {
+            // Ventas que incluyen al menos una línea del producto comodín (ítem libre).
+            $where[] = "EXISTS (SELECT 1 FROM sale_items si_cmd
+                                INNER JOIN products pr_cmd ON pr_cmd.id = si_cmd.product_id
+                                WHERE si_cmd.sale_id = s.id
+                                  AND UPPER(pr_cmd.code) = '" . \SoftNova\Services\OpenItemProduct::CODE . "')";
         }
 
         if ($where === []) {
@@ -625,11 +678,14 @@ class TenantVentasController extends TenantController
     }
 
     /**
-     * Utilidad bruta de la venta: lo cobrado por productos (total sin domicilio al cliente)
-     * menos el costo de lo vendido. Margen % = utilidad / venta × 100 (sobre venta).
-     * Solo para quien ve reportes o contabilidad.
+     * Utilidad de la venta: venta de productos − costo − comisiones pasarela − domicilio empresa.
+     * Margen % = utilidad / venta × 100 (sobre venta). Solo reportes/contabilidad.
      *
-     * @return array{revenue:float,cost:float,profit:float,margin_pct:float,items_without_cost:int}|null
+     * @return array{
+     *   revenue:float,cost:float,gateway_commission:float,delivery_company:float,
+     *   gateway_lines:list<array{method:string,label:string,base:float,rate:float,fixed:float,commission:float,vat:float,expense:float,detail:string}>,
+     *   profit:float,margin_pct:float,items_without_cost:int
+     * }|null
      */
     private function saleProfitSummary(array $sale): ?array
     {
@@ -672,10 +728,25 @@ class TenantVentasController extends TenantController
         }
         $cost = round((float)($row['cost'] ?? 0), 2);
         $revenue = round(max(0, (float)($sale['total'] ?? 0) - (float)($sale['delivery_fee'] ?? 0)), 2);
-        $profit = round($revenue - $cost, 2);
+        $deliveryCompany = round(max(0, (float)($sale['delivery_company_fee'] ?? 0)), 2);
+
+        $gatewayExpense = 0.0;
+        $gatewayLines = [];
+        try {
+            $gw = (new \SoftNova\Services\CommissionService($this->db))->saleGatewayExpense($id, $sale);
+            $gatewayExpense = round((float)($gw['expense'] ?? 0), 2);
+            $gatewayLines = is_array($gw['lines'] ?? null) ? $gw['lines'] : [];
+        } catch (\Throwable $e) {
+            error_log('Utilidad venta: comisión pasarela #' . $id . ': ' . $e->getMessage());
+        }
+
+        $profit = round($revenue - $cost - $gatewayExpense - $deliveryCompany, 2);
         return [
             'revenue' => $revenue,
             'cost' => $cost,
+            'gateway_commission' => $gatewayExpense,
+            'gateway_lines' => $gatewayLines,
+            'delivery_company' => $deliveryCompany,
             'profit' => $profit,
             'margin_pct' => $revenue > 0.009 ? round(($profit / $revenue) * 100, 1) : 0.0,
             'items_without_cost' => (int)($row['without_cost'] ?? 0),
@@ -1982,19 +2053,21 @@ class TenantVentasController extends TenantController
             
             $cashAmount = 0.0;
             if ($paidNow > 0.009 && !empty($payPlan['splits'])) {
+                $paySvc = new \SoftNova\Services\SalePaymentService($this->db);
+                $fallbackOrigin = \SoftNova\Services\SalePaymentService::normalizeCardOrigin(
+                    $this->request->post('card_origin', 'national')
+                ) ?? 'national';
                 foreach ($payPlan['splits'] as $split) {
-                    $this->query(
-                        "INSERT INTO sale_payments (sale_id, amount, payment_method, notes, user_id)
-                         VALUES (?, ?, ?, ?, ?)",
-                        [
-                            $saleId,
-                            $split['amount'],
-                            $split['method'],
-                            $paymentType === 'credit'
-                                ? ('Pago inicial - credito · ' . PaymentMethodCatalog::label($split['method'], $this->db))
-                                : ('Pago · ' . PaymentMethodCatalog::label($split['method'], $this->db)),
-                            $_SESSION['tenant_user_id'],
-                        ]
+                    $origin = $split['card_origin'] ?? $fallbackOrigin;
+                    $paySvc->insertPayment(
+                        $saleId,
+                        (float)$split['amount'],
+                        (string)$split['method'],
+                        $paymentType === 'credit'
+                            ? ('Pago inicial - credito · ' . PaymentMethodCatalog::label($split['method'], $this->db))
+                            : ('Pago · ' . PaymentMethodCatalog::label($split['method'], $this->db)),
+                        (int)($_SESSION['tenant_user_id'] ?? 0) ?: null,
+                        $origin
                     );
                 }
                 $cashAmount = (float)$payPlan['cash_total'];
@@ -2220,12 +2293,16 @@ class TenantVentasController extends TenantController
 
             $amount = min($amount, $balance);
 
-            $this->query(
-                "INSERT INTO sale_payments (sale_id, amount, payment_date, payment_method, notes, user_id)
-                 VALUES (?, ?, NOW(), ?, ?, ?)",
-                [$saleId, $amount, $method, $notes, $_SESSION['tenant_user_id']]
+            $paySvcAbono = new \SoftNova\Services\SalePaymentService($this->db);
+            $paymentId = $paySvcAbono->insertPayment(
+                $saleId,
+                $amount,
+                $method,
+                $notes,
+                (int)($_SESSION['tenant_user_id'] ?? 0) ?: null,
+                $this->request->post('card_origin', 'national'),
+                true
             );
-            $paymentId = (int)$this->db->lastInsertId();
 
             $totalPaid = round($alreadyPaid + $amount, 2);
             $remaining = max(0.0, round($netTotal - $totalPaid, 2));
@@ -2631,19 +2708,31 @@ class TenantVentasController extends TenantController
             $this->json(['success' => false, 'message' => 'Venta no encontrada']);
             return;
         }
-        $rows = $this->query(
+        $rows = [];
+        foreach ([
+            "SELECT id, amount, payment_method, notes, payment_date, card_origin
+             FROM sale_payments
+             WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'
+             ORDER BY id ASC",
             "SELECT id, amount, payment_method, notes, payment_date
              FROM sale_payments
              WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'
              ORDER BY id ASC",
-            [$saleId]
-        )->fetchAll();
+        ] as $sqlPay) {
+            try {
+                $rows = $this->query($sqlPay, [$saleId])->fetchAll();
+                break;
+            } catch (\Throwable $e) {
+                $rows = [];
+            }
+        }
         $splits = [];
         foreach ($rows as $r) {
             $splits[] = [
                 'id' => (int)$r['id'],
                 'method' => PaymentMethodCatalog::normalize((string)$r['payment_method']),
                 'amount' => round((float)$r['amount'], 2),
+                'card_origin' => \SoftNova\Services\SalePaymentService::normalizeCardOrigin($r['card_origin'] ?? null) ?? 'national',
                 'notes' => (string)($r['notes'] ?? ''),
             ];
         }
@@ -2819,19 +2908,19 @@ class TenantVentasController extends TenantController
                  WHERE sale_id = ? AND COALESCE(status, 'active') = 'active'",
                 [$saleId]
             );
+            $paySvcEdit = new \SoftNova\Services\SalePaymentService($this->db);
+            $fallbackOriginEdit = \SoftNova\Services\SalePaymentService::normalizeCardOrigin(
+                $this->request->post('card_origin', 'national')
+            ) ?? 'national';
             foreach ($plan['splits'] as $split) {
-                $this->query(
-                    "INSERT INTO sale_payments (sale_id, amount, payment_method, notes, user_id)
-                     VALUES (?, ?, ?, ?, ?)",
-                    [
-                        $saleId,
-                        $split['amount'],
-                        $split['method'],
-                        'Ajuste medio de pago · ' . PaymentMethodCatalog::label($split['method'], $this->db),
-                        $_SESSION['tenant_user_id'] ?? null,
-                    ]
+                $newPaymentIds[] = $paySvcEdit->insertPayment(
+                    $saleId,
+                    (float)$split['amount'],
+                    (string)$split['method'],
+                    'Ajuste medio de pago · ' . PaymentMethodCatalog::label($split['method'], $this->db),
+                    (int)($_SESSION['tenant_user_id'] ?? 0) ?: null,
+                    $split['card_origin'] ?? $fallbackOriginEdit
                 );
-                $newPaymentIds[] = (int)$this->db->lastInsertId();
             }
             $this->query(
                 "UPDATE sales SET payment_method = ? WHERE id = ?",
@@ -3300,9 +3389,15 @@ class TenantVentasController extends TenantController
         $profit = $summary['profit'] ?? null;
         if (is_array($profit)) {
             $rows[] = ['', '', '', ''];
-            $rows[] = ['Ventas netas (sin domicilio)', '', $money((float)$profit['revenue']), ''];
+            $rows[] = ['Ventas netas (sin domicilio cliente)', '', $money((float)$profit['revenue']), ''];
             $rows[] = ['Costo de ventas', '', $money((float)$profit['cost']), ''];
-            $rows[] = ['Utilidad bruta', '', $money((float)$profit['profit']), number_format((float)$profit['margin_pct'], 1, ',', '')];
+            if ((float)($profit['gateway_commission'] ?? 0) > 0.009) {
+                $rows[] = ['Comisiones pasarela', '', $money((float)$profit['gateway_commission']), ''];
+            }
+            if ((float)($profit['delivery_company'] ?? 0) > 0.009) {
+                $rows[] = ['Domicilio empresa', '', $money((float)$profit['delivery_company']), ''];
+            }
+            $rows[] = ['Utilidad', '', $money((float)$profit['profit']), number_format((float)$profit['margin_pct'], 1, ',', '')];
             if ((int)$profit['items_without_cost'] > 0) {
                 $rows[] = ['Líneas sin costo registrado', (int)$profit['items_without_cost'], '', ''];
             }

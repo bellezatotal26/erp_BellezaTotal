@@ -497,6 +497,7 @@ class TenantContabilidadController extends TenantController
         try {
             $svc = new \SoftNova\Services\CommissionService($this->db);
             $cfg = $svc->config();
+            // Este endpoint legacy solo tocaba tasas simples; no reescribe perfiles Bold.
             $svc->saveConfig([
                 'seller_enabled' => $cfg['seller_enabled'],
                 'seller_rate' => $cfg['seller_rate'],
@@ -535,6 +536,13 @@ class TenantContabilidadController extends TenantController
                 'payment_link_rate' => $this->request->post('payment_link_rate', '2.5'),
                 'debit_card_rate' => $this->request->post('debit_card_rate', '1.5'),
                 'credit_card_rate' => $this->request->post('credit_card_rate', '2.8'),
+                'gw_rate' => $this->request->post('gw_rate', []),
+                'gw_fixed' => $this->request->post('gw_fixed', []),
+                'gw_withhold' => $this->request->post('gw_withhold', []),
+                'gw_map_debit' => $this->request->post('gw_map_debit', 'dp_debit_national'),
+                'gw_map_credit' => $this->request->post('gw_map_credit', 'dp_credit_national'),
+                'gw_map_link' => $this->request->post('gw_map_link', 'ol_credit_national'),
+                'apply_bold_defaults' => $this->request->post('apply_bold_defaults', '0') === '1',
                 'credit_over_60_rate' => $this->request->post('credit_over_60_rate', '0'),
                 'credit_over_60_days' => $this->request->post('credit_over_60_days', '60'),
                 'credit_tier_days' => $this->request->post('credit_tier_days', []),

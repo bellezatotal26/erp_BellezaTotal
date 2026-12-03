@@ -49,6 +49,9 @@ class ProductCsvImporter
     /** @var array<int, true> */
     private array $lotTouchedIds = [];
 
+    /** Lote de importación (bitácora); se guarda como reference_id de los movimientos csv_import. */
+    private int $batchId = 0;
+
     private ?AccountingService $accounting = null;
 
     private ?SkuSequenceService $skuSeq = null;
@@ -991,7 +994,7 @@ class ProductCsvImporter
      *   explanation:string
      * }
      */
-    public function importFromFile(string $path, int $userId = 0): array
+    public function importFromFile(string $path, int $userId = 0, string $originalName = '', string $note = ''): array
     {
         SupplyChainSchema::ensure($this->db);
         @set_time_limit(0);
@@ -999,6 +1002,7 @@ class ProductCsvImporter
         $this->pendingAccountingMovementIds = [];
         $this->lotTouchedIds = [];
         $this->accounting = null;
+        $this->batchId = 0;
 
         $raw = file_get_contents($path);
         if ($raw === false || $raw === '') {
@@ -1014,6 +1018,31 @@ class ProductCsvImporter
         unset($header);
 
         $this->loadProductIndex();
+
+        $this->batchId = InventoryImportLog::start($this->db, $userId, $originalName !== '' ? $originalName : basename($path), $note);
+        /** @var list<array<string,mixed>> $rowLog */
+        $rowLog = [];
+        $stockAdjusted = 0;
+        $unchangedStock = 0;
+        $dataOnly = 0;
+        $namesChanged = 0;
+        /**
+         * Registro compacto por fila: a=acción (created|stock_in|stock_out|unchanged|data_only|skipped).
+         */
+        $logRow = function (string $action, string $sku, string $name, ?int $before = null, ?int $after = null, string $reason = '', int $line = 0) use (&$rowLog): void {
+            if (count($rowLog) >= InventoryImportLog::MAX_DETAIL_ROWS) {
+                return;
+            }
+            $rowLog[] = [
+                'l' => $line,
+                'a' => $action,
+                'sku' => $sku,
+                'n' => mb_substr($name, 0, 120),
+                'b' => $before,
+                'f' => $after,
+                'r' => $reason,
+            ];
+        };
 
         $created = 0;
         $updated = 0;
@@ -1052,6 +1081,7 @@ class ProductCsvImporter
             if ($name === '') {
                 $skipped++;
                 $bumpSkip($skipReasons, 'Sin nombre (obligatorio o ilegible)');
+                $logRow('skipped', $cell($map, $row, 'sku'), '', null, null, 'Sin nombre', $rowNum);
                 $this->pushImportError($errors, "Fila {$rowNum}: nombre obligatorio o ilegible (revise que el CSV esté en UTF-8 o Windows-1252)");
                 continue;
             }
@@ -1060,6 +1090,7 @@ class ProductCsvImporter
             if ($skuError !== null) {
                 $skipped++;
                 $bumpSkip($skipReasons, 'SKU inválido (Excel en notación científica u otro formato)');
+                $logRow('skipped', $cell($map, $row, 'sku'), $name, null, null, 'SKU inválido', $rowNum);
                 $this->pushImportError($errors, "Fila {$rowNum}: {$skuError}");
                 continue;
             }
@@ -1067,12 +1098,14 @@ class ProductCsvImporter
             if ($eanError !== null) {
                 $skipped++;
                 $bumpSkip($skipReasons, 'EAN inválido');
+                $logRow('skipped', $sku, $name, null, null, 'EAN inválido', $rowNum);
                 $this->pushImportError($errors, "Fila {$rowNum}: EAN — {$eanError}");
                 continue;
             }
             if (mb_strlen($ean, 'UTF-8') > 64) {
                 $skipped++;
                 $bumpSkip($skipReasons, 'EAN demasiado largo');
+                $logRow('skipped', $sku, $name, null, null, 'EAN demasiado largo', $rowNum);
                 $this->pushImportError($errors, "Fila {$rowNum}: EAN demasiado largo");
                 continue;
             }
@@ -1163,6 +1196,12 @@ class ProductCsvImporter
                     );
 
                     // Stock/remesa antes del UPDATE de estado (decrease exige producto activo).
+                    $oldName = trim((string)($existingProduct['name'] ?? ''));
+                    $nameNote = '';
+                    if ($oldName !== '' && $oldName !== $name) {
+                        $namesChanged++;
+                        $nameNote = ' · Nombre: «' . mb_substr($oldName, 0, 80) . '» → «' . mb_substr($name, 0, 80) . '»';
+                    }
                     if ($type === 'product' && $stockSpecified) {
                         $stats = $this->applyCsvStockChange(
                             $id,
@@ -1180,6 +1219,17 @@ class ProductCsvImporter
                         if ($stockMode === 'entrada' && !$hasLotData && $stockQty > 0) {
                             $entradaSinLote++;
                         }
+                        $outcome = (string)($stats['outcome'] ?? 'unchanged');
+                        if ($outcome === 'unchanged') {
+                            $unchangedStock++;
+                            $logRow('unchanged', $finalCode !== '' ? $finalCode : (string)($existingProduct['code'] ?? ''), $name, $stats['before'] ?? null, $stats['after'] ?? null, 'Stock ya coincidía con el CSV (sin movimiento)' . $nameNote, $rowNum);
+                        } else {
+                            $stockAdjusted++;
+                            $logRow($outcome, $finalCode !== '' ? $finalCode : (string)($existingProduct['code'] ?? ''), $name, $stats['before'] ?? null, $stats['after'] ?? null, ($stockMode === 'entrada' ? 'Entrada/remesa' : 'Sync absoluto') . $nameNote, $rowNum);
+                        }
+                    } else {
+                        $dataOnly++;
+                        $logRow('data_only', $finalCode !== '' ? $finalCode : (string)($existingProduct['code'] ?? ''), $name, (int)($existingProduct['stock'] ?? 0), null, ($type !== 'product' ? 'Servicio (sin stock)' : 'CSV sin columna Stock: solo datos') . $nameNote, $rowNum);
                     }
 
                     // Solo pisa campos que vienen con valor en esta fila (re-import parcial seguro).
@@ -1290,6 +1340,7 @@ class ProductCsvImporter
                             $remesas += $stats['remesas'];
                         }
                         $this->db->commit();
+                        $logRow('created', $sku, $name, 0, $type === 'product' ? $stockQty : null, 'Producto nuevo', $rowNum);
                         $touchedIds[$newId] = true;
                         if ($hasLotData) {
                             $this->lotTouchedIds[$newId] = true;
@@ -1314,6 +1365,7 @@ class ProductCsvImporter
             } catch (\Throwable $e) {
                 $skipped++;
                 $bumpSkip($skipReasons, 'Error al guardar fila');
+                $logRow('skipped', $sku, $name, null, null, mb_substr($e->getMessage(), 0, 160), $rowNum);
                 $this->pushImportError($errors, "Fila {$rowNum}: " . $e->getMessage());
             }
         }
@@ -1351,12 +1403,24 @@ class ProductCsvImporter
             $entradaSinLote
         );
 
-        return [
+        if ($created + $updated > 0) {
+            $explanation .= " Detalle de stock: {$stockAdjusted} producto(s) con ajuste de stock (generan movimiento en Trazabilidad), "
+                . "{$unchangedStock} ya tenían el mismo stock del CSV (NO generan movimiento) y "
+                . "{$dataOnly} solo actualizaron datos (precio, costo, categoría, etc.)."
+                . ($namesChanged > 0 ? " Nombres modificados: {$namesChanged}." : '');
+        }
+
+        $result = [
             'created' => $created,
             'updated' => $updated,
             'skipped' => $skipped,
             'remesas' => $remesas,
             'movements' => $movements,
+            'stock_adjusted' => $stockAdjusted,
+            'unchanged_stock' => $unchangedStock,
+            'data_only' => $dataOnly,
+            'names_changed' => $namesChanged,
+            'batch_id' => $this->batchId,
             'total_rows' => $totalRows,
             'errors' => $errors,
             'costs_corrected' => $costsCorrected,
@@ -1366,6 +1430,10 @@ class ProductCsvImporter
             'skip_reasons' => $skipReasons,
             'explanation' => $explanation,
         ];
+
+        InventoryImportLog::finish($this->db, $this->batchId, $result, $rowLog);
+
+        return $result;
     }
 
     /**
@@ -1427,7 +1495,8 @@ class ProductCsvImporter
      * - modo entrada/remesa: suma cantidad (como compra)
      * - modo absoluto: lleva el stock al valor indicado
      *
-     * @return array{movements:int,remesas:int}
+     * @return array{movements:int,remesas:int,outcome:string,before:?int,after:?int}
+     *         outcome: unchanged (sin movimiento) | stock_in | stock_out
      */
     private function applyCsvStockChange(
         int $productId,
@@ -1440,10 +1509,13 @@ class ProductCsvImporter
         bool $hasLotData,
         string $detail
     ): array {
-        $out = ['movements' => 0, 'remesas' => 0];
+        $out = ['movements' => 0, 'remesas' => 0, 'outcome' => 'unchanged', 'before' => null, 'after' => null];
         if ($productId <= 0) {
             return $out;
         }
+        $stockBefore = (int)$this->query("SELECT stock FROM products WHERE id = ?", [$productId])->fetchColumn();
+        $out['before'] = $stockBefore;
+        $out['after'] = $stockBefore;
 
         $lotMeta = null;
         if ($hasLotData || $mode === 'entrada') {
@@ -1463,7 +1535,7 @@ class ProductCsvImporter
                 $productId,
                 $qtyOrTarget,
                 'csv_import',
-                null,
+                $this->batchId > 0 ? $this->batchId : null,
                 StockService::buildStockMotive('adjustment', $qtyOrTarget, null, null, $detail . ' · remesa'),
                 'in',
                 $unitCost,
@@ -1476,6 +1548,8 @@ class ProductCsvImporter
             if ($movementId > 0) {
                 $this->queueStockAccounting($movementId);
                 $out['movements'] = 1;
+                $out['outcome'] = 'stock_in';
+                $out['after'] = $stockBefore + $qtyOrTarget;
                 if ($hasLotData || $this->stock->lots()->tracksLots($productId)) {
                     $out['remesas'] = 1;
                 }
@@ -1508,7 +1582,7 @@ class ProductCsvImporter
                 $productId,
                 $diff,
                 'csv_import',
-                null,
+                $this->batchId > 0 ? $this->batchId : null,
                 StockService::buildStockMotive('adjustment', $diff, $current, $target, $detail . ' · sync absoluto'),
                 'in',
                 $unitCost,
@@ -1521,6 +1595,8 @@ class ProductCsvImporter
             if ($movementId > 0) {
                 $this->queueStockAccounting($movementId);
                 $out['movements'] = 1;
+                $out['outcome'] = 'stock_in';
+                $out['after'] = $target;
                 if ($hasLotData) {
                     $out['remesas'] = 1;
                 }
@@ -1530,13 +1606,15 @@ class ProductCsvImporter
                 $productId,
                 abs($diff),
                 'csv_import',
-                null,
+                $this->batchId > 0 ? $this->batchId : null,
                 StockService::buildStockMotive('adjustment', $diff, $current, $target, $detail . ' · sync absoluto'),
                 $unitCost
             );
             if ($movementId > 0) {
                 $this->queueStockAccounting($movementId);
                 $out['movements'] = 1;
+                $out['outcome'] = 'stock_out';
+                $out['after'] = $target;
                 // Tras bajar stock, recortar lotes no vendibles (vencidos/bloqueados) que sobren.
                 try {
                     $this->stock->lots()->trimPhysicalToStock($productId, $target, $movementId);

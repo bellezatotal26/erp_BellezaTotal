@@ -127,6 +127,11 @@ class TenantComprasController extends TenantController
             $this->detail();
             return;
         }
+        if ($action === 'detail_export' && $this->request->method() === 'GET') {
+            TenantMiddleware::authorize('compras', 'export');
+            $this->detailExport();
+            return;
+        }
         if ($action === 'invoice' && $this->request->method() === 'GET') {
             $this->serveInvoice();
             return;
@@ -1626,7 +1631,27 @@ class TenantComprasController extends TenantController
         $rows[] = $sumRow('IVA', $money($taxTotal));
         $rows[] = $sumRow('Valor neto', $money((float)$disc['total']));
 
-        $invNo = preg_replace('/[^A-Za-z0-9_-]+/', '_', (string)($import['invoice_number'] ?? 'sin_numero')) ?: 'sin_numero';
+        $safePart = static function (string $raw, string $fallback, int $max = 60): string {
+            $s = preg_replace('/[^\p{L}\p{N}\-_]+/u', '_', trim($raw)) ?? '';
+            $s = trim(preg_replace('/_+/', '_', $s) ?? '', '_');
+            if ($s === '') {
+                $s = $fallback;
+            }
+            if (function_exists('mb_substr')) {
+                $s = mb_substr($s, 0, $max);
+            } else {
+                $s = substr($s, 0, $max);
+            }
+            return $s !== '' ? $s : $fallback;
+        };
+        $invNo = $safePart((string)($import['invoice_number'] ?? ''), 'sin_numero', 40);
+        $supplierPart = $safePart((string)($import['supplier_name'] ?? ''), 'sin_proveedor', 50);
+        $datePart = (string)($import['invoice_date'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $datePart)) {
+            $datePart = date('Y-m-d');
+        }
+        $exportName = 'FP_' . $invNo . '_' . $supplierPart . '_' . $datePart . '.xlsx';
+
         $headers = [
             'Linea', 'Referencia', 'EAN', 'Descripcion', 'Producto_catalogo', 'Accion', 'Bonif',
             'Cantidad', 'Costo_factura', 'IVA_pct', 'Dcto_pct', 'Lote', 'Vencimiento',
@@ -1645,7 +1670,7 @@ class TenantComprasController extends TenantController
 
         try {
             \SoftNova\Services\SimpleXlsxWriter::download(
-                'factura_pendiente_' . $invNo . '_' . $importId . '_' . date('Ymd_His') . '.xlsx',
+                $exportName,
                 $headers,
                 $rows,
                 $columnTypes
@@ -1670,6 +1695,87 @@ class TenantComprasController extends TenantController
             $order['credit_notes'] ?? []
         )), 2);
         $this->json(['success' => true, 'order' => $order]);
+    }
+
+    /**
+     * Excel del "Detalle de compra". Si llega `ids` (ids de línea separados por coma) exporta solo
+     * esas líneas y en ese orden (lo que el usuario ve filtrado/ordenado en el modal).
+     */
+    private function detailExport(): void
+    {
+        $orderId = (int)$this->request->get('id', 0);
+        $timeline = $this->purchasing->invoiceTimeline($orderId);
+        $order = $timeline['order'] ?? null;
+        if (!$order) {
+            $this->respond(false, 'Orden no encontrada', '/app/compras?action=facturas');
+            return;
+        }
+        $items = (array)($order['items'] ?? []);
+
+        $idsRaw = trim((string)$this->request->get('ids', ''));
+        $filtered = false;
+        if ($idsRaw !== '') {
+            $ids = array_values(array_filter(array_map('intval', explode(',', $idsRaw)), static fn($v) => $v > 0));
+            $byId = [];
+            foreach ($items as $it) {
+                $byId[(int)($it['id'] ?? 0)] = $it;
+            }
+            $ordered = [];
+            foreach ($ids as $id) {
+                if (isset($byId[$id])) {
+                    $ordered[] = $byId[$id];
+                }
+            }
+            $filtered = count($ordered) !== count($items);
+            $items = $ordered;
+        }
+
+        $rows = [];
+        $tQty = 0.0;
+        $tRec = 0.0;
+        $tNc = 0.0;
+        $tTotal = 0.0;
+        foreach ($items as $it) {
+            $qty = (float)($it['quantity'] ?? 0);
+            $rec = (float)($it['received_qty'] ?? $it['quantity'] ?? 0);
+            $nc = (float)($it['credited_qty'] ?? 0);
+            $lineTotal = round((float)($it['line_total'] ?? 0), 2);
+            $tQty += $qty;
+            $tRec += $rec;
+            $tNc += $nc;
+            $tTotal += $lineTotal;
+            $rows[] = [
+                (string)($it['product_name'] ?? ''),
+                (string)($it['product_code'] ?? ''),
+                (string)($it['barcode'] ?? ''),
+                $qty,
+                $rec,
+                $nc,
+                round((float)($it['unit_cost'] ?? 0), 2),
+                round((float)($it['tax_rate'] ?? 0), 2),
+                $lineTotal,
+            ];
+        }
+        $rows[] = ['TOTAL' . ($filtered ? ' (líneas filtradas)' : ''), '', '', $tQty, $tRec, $tNc, '', '', round($tTotal, 2)];
+
+        $safePart = static function (string $raw, string $fallback, int $max = 50): string {
+            $s = preg_replace('/[^\p{L}\p{N}\-_]+/u', '_', trim($raw)) ?? '';
+            $s = trim(preg_replace('/_+/', '_', $s) ?? '', '_');
+            $s = function_exists('mb_substr') ? mb_substr($s, 0, $max) : substr($s, 0, $max);
+            return $s !== '' ? $s : $fallback;
+        };
+        $docNo = $safePart((string)($order['invoice_number'] ?: ($order['order_number'] ?? '')), 'compra', 40);
+        $supplier = $safePart((string)($order['supplier_name'] ?? ''), 'sin_proveedor', 40);
+        $exportName = 'Detalle_compra_' . $docNo . '_' . $supplier . '_' . date('Y-m-d') . '.xlsx';
+
+        $headers = ['Producto', 'SKU', 'EAN', 'Cant', 'Recibido', 'NC', 'Costo', 'IVA_pct', 'Total'];
+        $columnTypes = [3 => 'qty', 4 => 'qty', 5 => 'qty', 6 => 'currency', 7 => 'number', 8 => 'currency'];
+
+        try {
+            \SoftNova\Services\SimpleXlsxWriter::download($exportName, $headers, $rows, $columnTypes);
+        } catch (\Throwable $e) {
+            $this->respond(false, $this->clientErrorMessage($e, 'No se pudo generar el Excel'), '/app/compras?action=facturas');
+        }
     }
 
     /**
@@ -1837,6 +1943,7 @@ class TenantComprasController extends TenantController
                 'paid' => 'COALESCE(po.paid_total, 0)',
                 'balance' => 'GREATEST(po.total - COALESCE(po.paid_total, 0) - COALESCE(po.credit_total, 0), 0)',
                 'payment' => 'po.payment_mode',
+                'entry' => 'po.accounting_entry_id',
             ]
             : [
                 'order' => 'po.order_number',

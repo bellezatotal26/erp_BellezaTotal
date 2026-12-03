@@ -208,7 +208,8 @@ class LoanTraceService
         $qty = (int)($m['quantity'] ?? 0);
         $moved = (int)($m['product_id'] ?? 0);
         $orig = (int)($m['loan_product_id'] ?? 0);
-        $m['substitution'] = $ref === 'loan_return' && $moved > 0 && $orig > 0 && $moved !== $orig;
+        $m['substitution'] = in_array($ref, ['loan_return', 'loan_received_return'], true)
+            && $moved > 0 && $orig > 0 && $moved !== $orig;
         switch ($ref) {
             case 'loan':
                 $m['movement_label'] = 'Salida por préstamo';
@@ -226,7 +227,9 @@ class LoanTraceService
                 $m['qty_signed'] = '+' . $qty;
                 break;
             case 'loan_received_return':
-                $m['movement_label'] = 'Devolvimos al prestamista';
+                $m['movement_label'] = $m['substitution']
+                    ? 'Devolvimos al prestamista (otro producto)'
+                    : 'Devolvimos al prestamista';
                 $m['movement_badge'] = 'success';
                 $m['qty_signed'] = '−' . $qty;
                 break;

@@ -17,6 +17,9 @@ class ProductSupplierService
     /** @var array<int, list<array{id:int,name:string,norm:string}>> */
     private array $supplierNameIndex = [];
 
+    /** @var array<int, list<array{id:int,digits:string}>> EAN de inventario por longitud (búsqueda de EAN casi igual) */
+    private array $barcodeByLength = [];
+
     public function __construct(\PDO $db)
     {
         $this->db = $db;
@@ -183,8 +186,15 @@ class ProductSupplierService
 
     /**
      * Busca el producto que corresponde a una línea de factura del proveedor.
-     * Prioridad: EAN/barcode → SKU proveedor → código interno → nombre exacto
-     * (case-insensitive / normalizado) → nombre similar / alias del proveedor.
+     *
+     * Prioridad (el EAN manda):
+     *  1. EAN exacto (barcode o código del producto igual al EAN de la línea).
+     *  2. EAN casi igual (1 dígito distinto: error de lectura de la IA, p. ej. 8 ↔ 6). Dos EAN válidos
+     *     nunca difieren en un solo dígito, así que es el mismo producto con un EAN mal digitado.
+     *  3. Nombre (exacto, alias del proveedor o similar). Si la línea trae EAN, solo se acepta contra
+     *     productos que NO tienen EAN en inventario (un producto con otro EAN es otro producto).
+     *  4. SKU/código: solo como ayuda, con la misma restricción. El SKU que queda en inventario es
+     *     siempre el del producto existente, nunca el de la factura.
      *
      * @return array{product_id:int,match_type:string,confidence:int}|null
      */
@@ -197,6 +207,8 @@ class ProductSupplierService
         $sku = trim($supplierSku);
         $description = trim($description);
         $barcode = $this->normalizeBarcode($barcode);
+        // Con EAN en la línea, los emparejamientos que no son por EAN solo valen contra productos sin EAN.
+        $onlyNoEan = $barcode !== '';
 
         if ($barcode !== '') {
             $row = $this->query(
@@ -208,34 +220,42 @@ class ProductSupplierService
             if ($row) {
                 return ['product_id' => (int)$row['id'], 'match_type' => 'ean', 'confidence' => 100];
             }
+
+            $nearId = $this->findNearBarcodeProduct($barcode);
+            if ($nearId > 0) {
+                return ['product_id' => $nearId, 'match_type' => 'ean_near', 'confidence' => 85];
+            }
         }
 
+        if ($description !== '') {
+            $byName = $this->matchByProductName($supplierId, $description, $onlyNoEan);
+            if ($byName !== null) {
+                return $byName;
+            }
+        }
+
+        // SKU: ayuda, no prioridad.
+        $noEanSql = $onlyNoEan ? " AND (p.barcode IS NULL OR TRIM(p.barcode) = '')" : '';
         if ($supplierId && $sku !== '') {
             $row = $this->query(
-                "SELECT product_id FROM product_suppliers
-                 WHERE supplier_id = ? AND supplier_sku = ? AND status = 'active'
+                "SELECT ps.product_id FROM product_suppliers ps
+                 INNER JOIN products p ON p.id = ps.product_id
+                 WHERE ps.supplier_id = ? AND ps.supplier_sku = ? AND ps.status = 'active'" . $noEanSql . "
                  LIMIT 1",
                 [$supplierId, $sku]
             )->fetch();
             if ($row) {
-                return ['product_id' => (int)$row['product_id'], 'match_type' => 'supplier_sku', 'confidence' => 100];
+                return ['product_id' => (int)$row['product_id'], 'match_type' => 'supplier_sku', 'confidence' => 85];
             }
         }
 
         if ($sku !== '') {
             $row = $this->query(
-                "SELECT id FROM products WHERE code = ? OR barcode = ? LIMIT 1",
+                "SELECT p.id FROM products p WHERE (p.code = ? OR p.barcode = ?)" . $noEanSql . " LIMIT 1",
                 [$sku, $sku]
             )->fetch();
             if ($row) {
-                return ['product_id' => (int)$row['id'], 'match_type' => 'code', 'confidence' => 95];
-            }
-        }
-
-        if ($description !== '') {
-            $byName = $this->matchByProductName($supplierId, $description);
-            if ($byName !== null) {
-                return $byName;
+                return ['product_id' => (int)$row['id'], 'match_type' => 'code', 'confidence' => 85];
             }
         }
 
@@ -243,11 +263,64 @@ class ProductSupplierService
     }
 
     /**
+     * Producto cuyo EAN difiere en exactamente un dígito del EAN de la línea (error de lectura/digitación).
+     * Si hay más de un candidato es ambiguo y no se empareja.
+     */
+    private function findNearBarcodeProduct(string $barcode): int
+    {
+        $digits = preg_replace('/\D+/', '', $barcode) ?? '';
+        $len = strlen($digits);
+        if ($len < 8) {
+            return 0;
+        }
+        if (!isset($this->barcodeByLength[$len])) {
+            $this->barcodeByLength[$len] = [];
+            try {
+                $rows = $this->query(
+                    "SELECT id, barcode FROM products
+                     WHERE barcode IS NOT NULL AND TRIM(barcode) <> '' AND CHAR_LENGTH(TRIM(barcode)) = ?
+                     LIMIT 20000",
+                    [$len]
+                )->fetchAll() ?: [];
+            } catch (\Throwable $e) {
+                $rows = [];
+            }
+            foreach ($rows as $r) {
+                $bc = preg_replace('/\D+/', '', (string)$r['barcode']) ?? '';
+                if (strlen($bc) === $len) {
+                    $this->barcodeByLength[$len][] = ['id' => (int)$r['id'], 'digits' => $bc];
+                }
+            }
+        }
+        $found = 0;
+        foreach ($this->barcodeByLength[$len] as $cand) {
+            $diff = 0;
+            $c = $cand['digits'];
+            for ($i = 0; $i < $len; $i++) {
+                if ($c[$i] !== $digits[$i]) {
+                    $diff++;
+                    if ($diff > 1) {
+                        break;
+                    }
+                }
+            }
+            if ($diff === 1) {
+                if ($found > 0 && $found !== $cand['id']) {
+                    return 0; // ambiguo
+                }
+                $found = $cand['id'];
+            }
+        }
+        return $found;
+    }
+
+    /**
      * Empareja por nombre de inventario o alias del proveedor (exacto → normalizado → similar).
+     * $onlyNoEan: solo productos sin EAN en inventario.
      *
      * @return array{product_id:int,match_type:string,confidence:int}|null
      */
-    private function matchByProductName(?int $supplierId, string $description): ?array
+    private function matchByProductName(?int $supplierId, string $description, bool $onlyNoEan = false): ?array
     {
         $description = trim($description);
         if ($description === '') {
@@ -257,11 +330,12 @@ class ProductSupplierService
         if ($needle === '' || mb_strlen($needle) < 3) {
             return null;
         }
+        $noEanSql = $onlyNoEan ? " AND (barcode IS NULL OR TRIM(barcode) = '')" : '';
 
         // Exacto (mayúsculas/minúsculas e espacios extremos).
         $row = $this->query(
             "SELECT id FROM products
-             WHERE status = 'active' AND LOWER(TRIM(name)) = LOWER(?)
+             WHERE status = 'active' AND LOWER(TRIM(name)) = LOWER(?)" . $noEanSql . "
              LIMIT 1",
             [$description]
         )->fetch();
@@ -278,7 +352,8 @@ class ProductSupplierService
                  WHERE ps.supplier_id = ?
                    AND ps.status = 'active'
                    AND p.status = 'active'
-                   AND LOWER(TRIM(COALESCE(ps.supplier_product_name, ''))) = LOWER(?)
+                   AND LOWER(TRIM(COALESCE(ps.supplier_product_name, ''))) = LOWER(?)"
+                . ($onlyNoEan ? " AND (p.barcode IS NULL OR TRIM(p.barcode) = '')" : '') . "
                  LIMIT 1",
                 [$supplierId, $description]
             )->fetch();
@@ -297,6 +372,9 @@ class ProductSupplierService
         }
 
         foreach ($candidates as $cand) {
+            if ($onlyNoEan && empty($cand['no_ean'])) {
+                continue;
+            }
             $hay = (string)($cand['norm'] ?? '');
             if ($hay === '') {
                 continue;
@@ -348,7 +426,7 @@ class ProductSupplierService
         $this->productNameIndex = [];
         try {
             $rows = $this->query(
-                "SELECT id, name FROM products
+                "SELECT id, name, (barcode IS NULL OR TRIM(barcode) = '') AS no_ean FROM products
                  WHERE status = 'active' AND TRIM(COALESCE(name, '')) <> ''
                  ORDER BY id DESC
                  LIMIT 8000"
@@ -365,6 +443,7 @@ class ProductSupplierService
                 'id' => (int)$r['id'],
                 'name' => $name,
                 'norm' => $this->normalizeProductName($name),
+                'no_ean' => (int)($r['no_ean'] ?? 0) === 1,
             ];
         }
         return $this->productNameIndex;
@@ -381,7 +460,8 @@ class ProductSupplierService
         $out = [];
         try {
             $rows = $this->query(
-                "SELECT ps.product_id AS id, ps.supplier_product_name AS name
+                "SELECT ps.product_id AS id, ps.supplier_product_name AS name,
+                        (p.barcode IS NULL OR TRIM(p.barcode) = '') AS no_ean
                  FROM product_suppliers ps
                  INNER JOIN products p ON p.id = ps.product_id
                  WHERE ps.supplier_id = ?
@@ -404,6 +484,7 @@ class ProductSupplierService
                 'id' => (int)$r['id'],
                 'name' => $name,
                 'norm' => $this->normalizeProductName($name),
+                'no_ean' => (int)($r['no_ean'] ?? 0) === 1,
             ];
         }
         $this->supplierNameIndex[$supplierId] = $out;

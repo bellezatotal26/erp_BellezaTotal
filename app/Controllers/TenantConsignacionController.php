@@ -32,12 +32,18 @@ class TenantConsignacionController extends TenantController
                 'saveConsignor' => $this->saveConsignor(),
                 'createProduct' => $this->createProduct(),
                 'editProduct' => $this->editProduct(),
+                'importProducts' => $this->importProducts(),
                 'receive' => $this->receive(),
                 'returnStock' => $this->returnStock(),
                 'deleteProduct' => $this->deleteProduct(),
                 'settle' => $this->settle(),
                 default => $this->respond(false, 'Acción no válida', '/app/consignacion'),
             };
+            return;
+        }
+
+        if ($action === 'import_template') {
+            $this->downloadImportTemplate();
             return;
         }
 
@@ -173,6 +179,80 @@ class TenantConsignacionController extends TenantController
             $this->respond(true, 'Producto consignado registrado', '/app/consignacion');
         } catch (\Throwable $e) {
             $this->respond(false, $e->getMessage(), '/app/consignacion');
+        }
+    }
+
+    private function importProducts(): void
+    {
+        TenantMiddleware::authorize('consignacion', 'create');
+        if (!$this->validateCsrfOrFail('/app/consignacion?tab=productos')) {
+            return;
+        }
+        $redirect = '/app/consignacion?tab=productos';
+        if (empty($_FILES['import_file']['tmp_name']) || !is_uploaded_file($_FILES['import_file']['tmp_name'])) {
+            $this->respond(false, 'Seleccione un archivo Excel (.xlsx) o CSV', $redirect);
+            return;
+        }
+        $size = (int)($_FILES['import_file']['size'] ?? 0);
+        if ($size <= 0 || $size > 5 * 1024 * 1024) {
+            $this->respond(false, 'El archivo supera el máximo de 5MB', $redirect);
+            return;
+        }
+        $original = (string)($_FILES['import_file']['name'] ?? 'import.xlsx');
+        $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['xlsx', 'xlsm', 'csv', 'txt'], true)) {
+            $this->respond(false, 'Formato no soportado. Use .xlsx o CSV.', $redirect);
+            return;
+        }
+        try {
+            @set_time_limit(120);
+            $result = $this->consignment->importProductsFromFile(
+                (string)$_FILES['import_file']['tmp_name'],
+                $original,
+                (int)($_SESSION['tenant_user_id'] ?? 0),
+                (int)$this->request->post('supplier_id', 0)
+            );
+        } catch (\Throwable $e) {
+            $this->respond(false, $e->getMessage(), $redirect);
+            return;
+        }
+
+        $msg = sprintf(
+            'Importación consignación: %d creado(s), %d omitido(s) de %d fila(s).',
+            (int)$result['created'],
+            (int)$result['skipped'],
+            (int)$result['total_rows']
+        );
+        if (!empty($result['errors'])) {
+            $msg .= ' ' . implode(' · ', array_slice($result['errors'], 0, 5));
+            if (count($result['errors']) > 5) {
+                $msg .= ' (+' . (count($result['errors']) - 5) . ' más)';
+            }
+        }
+        $ok = (int)$result['created'] > 0;
+        $this->respond($ok, $msg, $redirect);
+    }
+
+    private function downloadImportTemplate(): void
+    {
+        TenantMiddleware::authorize('consignacion');
+        try {
+            \SoftNova\Services\SimpleXlsxWriter::download(
+                'plantilla_productos_consignados.xlsx',
+                ['Proveedor', 'SKU', 'EAN', 'Nombre', 'Costo', 'Venta', 'IVA%', 'Stock', 'Notas'],
+                [
+                    ['Proveedor Ejemplo SAS', 'SKU-CONS-001', '7701234567890', 'Producto consignado demo', 15000, 25000, 19, 10, 'Ejemplo'],
+                    ['Proveedor Ejemplo SAS', 'SKU-CONS-002', '', 'Otro producto consignado', 8000, 12000, 0, 5, ''],
+                ],
+                [
+                    4 => 'currency',
+                    5 => 'currency',
+                    6 => 'number',
+                    7 => 'qty',
+                ]
+            );
+        } catch (\Throwable $e) {
+            $this->respond(false, 'No se pudo generar la plantilla Excel: ' . $e->getMessage(), '/app/consignacion?tab=productos');
         }
     }
 

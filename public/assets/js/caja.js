@@ -1029,6 +1029,45 @@
         return !!(elMixedPay && elMixedPay.checked);
     }
 
+    function isGatewayPayMethod(method) {
+        method = String(method || '').toLowerCase();
+        return method === 'debit_card' || method === 'credit_card' || method === 'payment_link'
+            || method === 'card' || method === 'dataphone';
+    }
+
+    function cardOriginOptionsHtml(selected) {
+        selected = selected === 'international' ? 'international' : 'national';
+        return '<option value="national"' + (selected === 'national' ? ' selected' : '') + '>Nacional</option>'
+            + '<option value="international"' + (selected === 'international' ? ' selected' : '') + '>Internacional</option>';
+    }
+
+    function syncCardOriginVisibility() {
+        var wrap = document.getElementById('posCardOriginWrap');
+        var sel = document.getElementById('posCardOrigin');
+        if (!wrap) return;
+        var show = !isMixedMode() && isGatewayPayMethod(elPayMethod ? elPayMethod.value : '');
+        wrap.style.display = show ? '' : 'none';
+        if (!show && sel) sel.value = 'national';
+        if (elMixedRows) {
+            elMixedRows.querySelectorAll('.pos-mixed-row').forEach(function (row) {
+                syncMixedRowOrigin(row);
+            });
+        }
+    }
+
+    function syncMixedRowOrigin(row) {
+        if (!row) return;
+        var methodSel = row.querySelector('.pos-mixed-method');
+        var originWrap = row.querySelector('.pos-mixed-origin-wrap');
+        if (!originWrap) return;
+        var show = isGatewayPayMethod(methodSel ? methodSel.value : '');
+        originWrap.style.display = show ? '' : 'none';
+        if (!show) {
+            var o = row.querySelector('.pos-mixed-origin');
+            if (o) o.value = 'national';
+        }
+    }
+
     function methodOptionsHtml(selected) {
         var tpl = document.getElementById('posPayMethodOptionsTpl');
         var html = tpl ? tpl.innerHTML : '<option value="cash">Efectivo</option><option value="debit_card">Tarjeta débito</option><option value="credit_card">Tarjeta crédito</option><option value="transfer">Transferencia</option>';
@@ -1057,10 +1096,14 @@
         elMixedRows.querySelectorAll('.pos-mixed-row').forEach(function (row) {
             var sel = row.querySelector('.pos-mixed-method');
             var amt = row.querySelector('.pos-mixed-amount');
+            var originEl = row.querySelector('.pos-mixed-origin');
             var method = sel ? String(sel.value || '') : '';
             var amount = parseMoneyInput(amt ? amt.value : 0);
             if (!method || amount <= 0) return;
-            rows.push({ method: method, amount: Math.round(amount * 100) / 100 });
+            var origin = isGatewayPayMethod(method)
+                ? ((originEl && originEl.value === 'international') ? 'international' : 'national')
+                : null;
+            rows.push({ method: method, amount: Math.round(amount * 100) / 100, card_origin: origin });
         });
         return rows;
     }
@@ -1139,15 +1182,20 @@
         syncCashChangeVisibility();
     }
 
-    function addMixedRow(method, amount) {
+    function addMixedRow(method, amount, cardOrigin) {
         if (!elMixedRows) return;
         method = method || 'cash';
+        cardOrigin = cardOrigin === 'international' ? 'international' : 'national';
         var row = document.createElement('div');
         row.className = 'pos-mixed-row';
         row.innerHTML =
             '<div class="form-group pos-mixed-method-wrap" style="flex:1;min-width:150px;">' +
             '<label style="font-size:12px;">Método</label>' +
             '<select class="form-control pos-mixed-method">' + methodOptionsHtml(method) + '</select>' +
+            '</div>' +
+            '<div class="form-group pos-mixed-origin-wrap" style="min-width:120px;display:none;">' +
+            '<label style="font-size:12px;">Origen</label>' +
+            '<select class="form-control pos-mixed-origin">' + cardOriginOptionsHtml(cardOrigin) + '</select>' +
             '</div>' +
             '<div class="form-group">' +
             '<label style="font-size:12px;">Monto</label>' +
@@ -1160,7 +1208,11 @@
             SeriMoney.enhance(amtInput);
         }
         var sel = row.querySelector('.pos-mixed-method');
-        if (sel) sel.value = method;
+        if (sel) {
+            sel.value = method;
+            sel.addEventListener('change', function () { syncMixedRowOrigin(row); });
+        }
+        syncMixedRowOrigin(row);
         updateMixedSummary();
         syncCashChangeVisibility();
     }
@@ -1191,6 +1243,7 @@
             seedMixedRows();
         }
         syncCashChangeVisibility();
+        syncCardOriginVisibility();
         updateMixedSummary();
     }
 
@@ -1361,7 +1414,10 @@
             renderCart();
         });
     }
-    if (elPayMethod) elPayMethod.addEventListener('change', syncCashChangeVisibility);
+    if (elPayMethod) elPayMethod.addEventListener('change', function () {
+        syncCashChangeVisibility();
+        syncCardOriginVisibility();
+    });
     // Listeners robustos (input / enter / blur) + delegación
     document.addEventListener('input', function (e) {
         if (e.target && e.target.id === 'posCashReceived') updateCashChange();
@@ -1382,11 +1438,15 @@
     }
     document.addEventListener('change', function (e) {
         if (e.target && e.target.id === 'posCashReceived') updateCashChange();
-        if (e.target && e.target.id === 'posPayMethod') syncCashChangeVisibility();
+        if (e.target && e.target.id === 'posPayMethod') {
+            syncCashChangeVisibility();
+            syncCardOriginVisibility();
+        }
         if (e.target && e.target.id === 'posMixedPay') syncMixedVisibility();
         if (e.target && e.target.classList.contains('pos-mixed-method')) {
             updateMixedSummary();
             syncCashChangeVisibility();
+            syncCardOriginVisibility();
         }
         if (e.target && e.target.classList.contains('pos-mixed-amount')) {
             syncMixedRemainder(e.target);
@@ -1433,6 +1493,7 @@
         });
     }
     syncCashChangeVisibility();
+    syncCardOriginVisibility();
     syncMixedVisibility();
 
     function initPosCustomerCombobox() {
@@ -2647,6 +2708,10 @@
         var customerId = document.getElementById('posCustomer').value;
         if (customerId) fd.append('customer_id', customerId);
         fd.append('payment_method', mixed ? (splits[0] && splits[0].method) || 'cash' : payMethod);
+        if (!mixed && isGatewayPayMethod(payMethod)) {
+            var originEl = document.getElementById('posCardOrigin');
+            fd.append('card_origin', (originEl && originEl.value === 'international') ? 'international' : 'national');
+        }
         fd.append('payment_type', payType);
         fd.append('document_type', 'invoice');
         fd.append('payment_terms', payType === 'credit'
@@ -2675,6 +2740,9 @@
             splits.forEach(function (s, i) {
                 fd.append('payment_splits[' + i + '][method]', s.method);
                 fd.append('payment_splits[' + i + '][amount]', String(s.amount));
+                if (s.card_origin) {
+                    fd.append('payment_splits[' + i + '][card_origin]', s.card_origin);
+                }
             });
             notes += ' | Mixto: ' + splits.map(function (s) {
                 return s.method + ' ' + s.amount;

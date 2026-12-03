@@ -713,7 +713,7 @@ function openPurchaseLimitModal() {
     </div>
 <?php endif; ?>
 
-<div class="card neumorphic">
+<div class="card neumorphic" id="comprasList">
     <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <h3><?php
             echo $isFacturasTab ? 'Facturas de proveedor' : 'Órdenes de compra';
@@ -748,28 +748,39 @@ function openPurchaseLimitModal() {
             <div class="table-container"><table>
                 <thead>
                     <tr>
+                        <?php
+                        $sortTh = static function (string $label, string $column) use ($viewInstance, $sortFilters, $comprasBase): void {
+                            $viewInstance->partial('sortable_th', [
+                                'label' => $label,
+                                'column' => $column,
+                                'filters' => $sortFilters,
+                                'baseUrl' => $comprasBase,
+                                'anchor' => 'comprasList',
+                            ]);
+                        };
+                        ?>
                         <?php if ($isFacturasTab): ?>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Factura', 'column' => 'invoice', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'OC', 'column' => 'order', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Fecha', 'column' => 'date', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Vence', 'column' => 'due', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Proveedor', 'column' => 'supplier', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Total', 'column' => 'total', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Dcto.', 'column' => 'discount', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'NC', 'column' => 'credit', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Neto', 'column' => 'net', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Abonado', 'column' => 'paid', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Saldo', 'column' => 'balance', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Pago', 'column' => 'payment', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th>Asiento</th>
+                            <th><?php $sortTh('Factura', 'invoice'); ?></th>
+                            <th><?php $sortTh('OC', 'order'); ?></th>
+                            <th><?php $sortTh('Fecha', 'date'); ?></th>
+                            <th><?php $sortTh('Vence', 'due'); ?></th>
+                            <th><?php $sortTh('Proveedor', 'supplier'); ?></th>
+                            <th><?php $sortTh('Total', 'total'); ?></th>
+                            <th><?php $sortTh('Dcto.', 'discount'); ?></th>
+                            <th><?php $sortTh('NC', 'credit'); ?></th>
+                            <th><?php $sortTh('Neto', 'net'); ?></th>
+                            <th><?php $sortTh('Abonado', 'paid'); ?></th>
+                            <th><?php $sortTh('Saldo', 'balance'); ?></th>
+                            <th><?php $sortTh('Pago', 'payment'); ?></th>
+                            <th><?php $sortTh('Asiento', 'entry'); ?></th>
                             <th>Acciones</th>
                         <?php else: ?>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'OC', 'column' => 'order', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Fecha', 'column' => 'date', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Entrega est.', 'column' => 'expected', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Proveedor', 'column' => 'supplier', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Total est.', 'column' => 'total', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
-                            <th><?php $viewInstance->partial('sortable_th', ['label' => 'Estado', 'column' => 'status', 'filters' => $sortFilters, 'baseUrl' => $comprasBase]); ?></th>
+                            <th><?php $sortTh('OC', 'order'); ?></th>
+                            <th><?php $sortTh('Fecha', 'date'); ?></th>
+                            <th><?php $sortTh('Entrega est.', 'expected'); ?></th>
+                            <th><?php $sortTh('Proveedor', 'supplier'); ?></th>
+                            <th><?php $sortTh('Total est.', 'total'); ?></th>
+                            <th><?php $sortTh('Estado', 'status'); ?></th>
                             <th>Acciones</th>
                         <?php endif; ?>
                     </tr>
@@ -3315,7 +3326,7 @@ function renderInvoiceReview(imp, items) {
          '</tr></thead><tbody>';
 
     var matchLabels = {
-        ean: 'EAN', supplier_sku: 'SKU proveedor', code: 'Código',
+        ean: 'EAN exacto', ean_near: 'EAN casi igual (1 dígito)', supplier_sku: 'SKU proveedor (ayuda)', code: 'Código (ayuda)',
         name: 'Nombre exacto', name_similar: 'Nombre similar',
         manual: 'Manual', purchase_order: 'OC'
     };
@@ -3342,6 +3353,8 @@ function renderInvoiceReview(imp, items) {
         if (docKind === 'electronic' && !(lineTax > 0)) lineTax = defaultTax;
         h += '<tr style="' + rowStyle + '" data-vat-in-cost="' + (vatInCost ? '1' : '0') + '" data-from-oc="' + (fromOc ? '1' : '0') + '"' +
              ' data-pid="' + (parseInt(it.matched_product_id, 10) || '') + '"' +
+             ' data-match-type="' + esc(String(it.match_type || '')) + '"' +
+             ' data-orig-pid="' + (parseInt(it.matched_product_id, 10) || '') + '"' +
              ' data-stock="' + (parseInt(it.matched_stock, 10) || 0) + '"' +
              ' data-cur-cost="' + (parseFloat(it.matched_purchase_price) || 0) + '">';
         h += '<td class="inv-origin" style="white-space:nowrap;font-size:12px;font-weight:600;color:' +
@@ -3373,7 +3386,7 @@ function renderInvoiceReview(imp, items) {
         h += '<td><select name="' + base + '[matched_product_id]" class="form-control" style="min-width:210px;">' + productOptionsHtml(it.matched_product_id || '') + '</select>' +
              (it.match_type && it.match_type !== 'none'
                 ? '<div style="font-size:11px;color:var(--color-text-secondary);">Coincidencia: ' + esc(matchLabels[it.match_type] || it.match_type) + ' (' + (parseInt(it.confidence,10) || 0) + '%)</div>'
-                : '<div style="font-size:11px;color:var(--color-text-secondary);">Sin coincidencia (EAN / SKU / nombre): elija producto o cree uno nuevo</div>') +
+                : '<div style="font-size:11px;color:var(--color-text-secondary);">Sin coincidencia por EAN ni nombre: elija producto o cree uno nuevo</div>') +
              '</td>';
         h += '<td><input type="number" step="1" min="0" inputmode="numeric" name="' + base + '[quantity]" class="form-control inv-qty" style="min-width:80px;" value="' + qty + '"' + (bad ? ' required' : '') + ' title="Cantidad en enteros"></td>';
         h += '<td><input type="text" inputmode="decimal" name="' + base + '[unit_cost]" class="form-control money-input inv-cost" data-money="1" style="min-width:95px;" value="' + (window.SeriMoney ? SeriMoney.format(cost) : cost) + '"' +
@@ -3445,6 +3458,8 @@ function renderInvoiceReview(imp, items) {
     bindInvoiceProductPicker();
     bindInvoiceLineTotals();
     enableInvoiceReviewColResize();
+    bindInvoiceActiveRow();
+    bindInvoiceMatchWarnings();
     window._invReviewNetDrive = 'adj';
     recalcInvoiceReviewTotals();
     if (Math.abs(netAdjRaw) > 0.009) {
@@ -3873,6 +3888,16 @@ function confirmInvoiceReceive() {
         msg += '\n\n' + invCostCount + ' línea(s) con «Costo inventario» propio: el precio de costo del producto quedará '
             + 'en ese valor; la factura, la CxP y el asiento usan el «Costo factura».';
     }
+    var risks = collectInvoiceMatchRisks(true);
+    if (risks.length) {
+        msg += '\n\n⚠ ' + risks.length + ' línea(s) en rojo: el EAN no coincide con inventario (el stock podría entrar a otro producto):';
+        risks.slice(0, 8).forEach(function(r) {
+            msg += '\n• Línea ' + r.line + ' «' + String(r.desc || '').substr(0, 40) + '» → ' + (r.product || '—')
+                + ' (' + r.reasons[0] + ')';
+        });
+        if (risks.length > 8) msg += '\n• … y ' + (risks.length - 8) + ' más';
+        msg += '\n\nSi continúa, ingresará igual. ¿Confirmar?';
+    }
     return confirm(msg);
 }
 
@@ -4011,6 +4036,166 @@ function saveInvoiceReviewColWidths(cols) {
         });
         localStorage.setItem(INV_REVIEW_COL_WIDTHS_KEY, JSON.stringify(arr));
     } catch (e) { /* ignore quota / private mode */ }
+}
+
+/**
+ * Revisa cada línea de la factura contra el EAN del producto elegido. El EAN es el criterio principal:
+ * si no coincide exactamente, la fila se pinta en rojo para revisar (la IA a veces confunde un 8 con un 6).
+ * También avisa si varias líneas pagadas caen sobre el mismo producto.
+ * Además muestra bajo el selector el SKU y EAN del producto de inventario (el SKU que se conserva).
+ * @return list<{line:number,desc:string,product:string,reasons:string[]}>
+ */
+function collectInvoiceMatchRisks(paint) {
+    var out = [];
+    var rows = document.querySelectorAll('#invoiceReviewBody .invoice-review-table tbody tr[data-pid]');
+    if (!rows.length) return out;
+    var byId = {};
+    (window.poProducts || []).forEach(function(p) { byId[String(p.id)] = p; });
+    var normEan = function(s) { return String(s || '').replace(/\D+/g, '').replace(/^0+/, ''); };
+    var oneDigitOff = function(a, b) {
+        if (!a || a.length !== b.length) return false;
+        var d = 0;
+        for (var i = 0; i < a.length; i++) {
+            if (a.charAt(i) !== b.charAt(i)) { d++; if (d > 1) return false; }
+        }
+        return d === 1;
+    };
+
+    var info = [];
+    var count = {};
+    rows.forEach(function(tr, idx) {
+        var act = tr.querySelector('select[name$="[row_action]"]');
+        var sel = tr.querySelector('select[name$="[matched_product_id]"]');
+        var ean = tr.querySelector('input.inv-ean');
+        var cost = tr.querySelector('input.inv-cost');
+        var pid = sel ? String(sel.value || '') : '';
+        var skip = !act || act.value === 'skip';
+        var isBonus = !!(cost && invoiceParseMoneyVal(cost.value) <= 0.009);
+        var desc = tr.querySelector('input[name$="[description]"]');
+        info.push({ tr: tr, idx: idx, pid: pid, skip: skip, bonus: isBonus, sel: sel,
+                    ean: ean ? ean.value : '', desc: desc ? desc.value : '' });
+        if (pid && !skip && !isBonus) count[pid] = (count[pid] || 0) + 1;
+    });
+
+    info.forEach(function(r) {
+        var reasons = [];
+        var prod = r.pid ? byId[r.pid] : null;
+        var le = normEan(r.ean);
+        var pe = prod ? normEan(prod.barcode) : '';
+        if (!r.skip && !r.bonus) {
+            if (prod) {
+                if (pe && le !== pe) {
+                    if (le && oneDigitOff(le, pe)) {
+                        reasons.push('EAN casi igual (1 dígito distinto, ¿8/6?): factura ' + r.ean + ' vs inventario ' + prod.barcode
+                            + '. Verifique cuál es el correcto');
+                    } else {
+                        reasons.push('EAN de la factura (' + (r.ean || 'vacío') + ') distinto al del producto (' + prod.barcode + ')');
+                    }
+                }
+            } else if (r.tr.dataset.fromOc !== '1') {
+                reasons.push(le
+                    ? 'El EAN ' + r.ean + ' no existe en inventario: revise los dígitos (¿8/6?), elija el producto o créelo nuevo'
+                    : 'La línea no trae EAN: elija el producto o créelo nuevo');
+            }
+            if (prod && count[r.pid] > 1) {
+                reasons.push('hay ' + count[r.pid] + ' líneas pagadas de esta factura sobre este mismo producto');
+            }
+        }
+        if (reasons.length) {
+            out.push({ line: r.idx + 1, desc: r.desc, product: prod ? prod.name : '(sin producto)', reasons: reasons });
+        }
+        if (paint) {
+            r.tr.classList.toggle('inv-row-risk', reasons.length > 0);
+            var cell = r.sel ? r.sel.closest('td') : null;
+            if (cell) {
+                var box = cell.querySelector('.inv-match-warn');
+                if (reasons.length) {
+                    if (!box) {
+                        box = document.createElement('div');
+                        box.className = 'inv-match-warn';
+                        cell.appendChild(box);
+                    }
+                    box.textContent = '⚠ ' + reasons.join(' · ');
+                } else if (box) {
+                    box.remove();
+                }
+                var pinfo = cell.querySelector('.inv-prod-info');
+                if (prod) {
+                    if (!pinfo) {
+                        pinfo = document.createElement('div');
+                        pinfo.className = 'inv-prod-info';
+                        cell.insertBefore(pinfo, cell.querySelector('.inv-match-warn'));
+                    }
+                    pinfo.textContent = 'Inventario → SKU: ' + (prod.code || '—') + ' · EAN: ' + (prod.barcode || 'sin EAN (se asignará el de la factura)');
+                } else if (pinfo) {
+                    pinfo.remove();
+                }
+            }
+        }
+    });
+    return out;
+}
+
+function bindInvoiceMatchWarnings() {
+    var body = document.getElementById('invoiceReviewBody');
+    if (!body) return;
+    if (!body.dataset.matchWarnBound) {
+        body.dataset.matchWarnBound = '1';
+        var timer = null;
+        var run = function() {
+            clearTimeout(timer);
+            timer = setTimeout(function() { collectInvoiceMatchRisks(true); }, 150);
+        };
+        body.addEventListener('change', run, true);
+        body.addEventListener('input', run, true);
+    }
+    collectInvoiceMatchRisks(true);
+}
+
+/** Resalta la fila (producto) en la que se está trabajando y el encabezado de la columna activa. */
+function setInvoiceActiveRow(tr, td) {
+    var table = tr ? tr.closest('table') : null;
+    if (!table) return;
+    table.querySelectorAll('tbody tr.inv-row-active').forEach(function(r) {
+        if (r !== tr) r.classList.remove('inv-row-active');
+    });
+    tr.classList.add('inv-row-active');
+    var firstInput = tr.querySelector('[name^="items["]');
+    var m = firstInput ? /^items\[([^\]]+)\]/.exec(firstInput.getAttribute('name') || '') : null;
+    window._invActiveItemId = m ? m[1] : null;
+
+    var ths = table.querySelectorAll('thead th');
+    ths.forEach(function(th) {
+        th.style.removeProperty('box-shadow');
+        th.classList.remove('inv-col-active');
+    });
+    if (td && ths[td.cellIndex]) {
+        ths[td.cellIndex].classList.add('inv-col-active');
+        ths[td.cellIndex].style.setProperty('box-shadow', 'inset 0 -4px 0 #FBBF24');
+    }
+}
+
+function bindInvoiceActiveRow() {
+    var body = document.getElementById('invoiceReviewBody');
+    if (!body) return;
+    if (!body.dataset.activeRowBound) {
+        body.dataset.activeRowBound = '1';
+        var handler = function(e) {
+            var t = e.target;
+            if (!t || !t.closest) return;
+            var tr = t.closest('.invoice-review-table tbody tr');
+            if (!tr || tr.hasAttribute('data-meta-row')) return;
+            setInvoiceActiveRow(tr, t.closest('td'));
+        };
+        body.addEventListener('focusin', handler, true);
+        body.addEventListener('click', handler, true);
+    }
+    // Tras repintar la tabla, conservar la fila activa.
+    if (window._invActiveItemId) {
+        var el = body.querySelector('[name^="items[' + window._invActiveItemId + ']"]');
+        var tr = el ? el.closest('tr') : null;
+        if (tr) setInvoiceActiveRow(tr, null);
+    }
 }
 
 /** Arrastre en el borde derecho (negro) del encabezado para redimensionar columnas. */
@@ -6244,6 +6429,134 @@ function openCreditNoteModal(id) {
         });
 }
 
+/* ---- Detalle de compra: buscador (nombre / SKU / EAN) y orden asc/desc por columna ---- */
+function poDetailNorm(s) {
+    var t = String(s == null ? '' : s).toLowerCase();
+    if (t.normalize) t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return t;
+}
+
+function poDetailTh(key, label) {
+    return '<th data-sort="' + key + '" onclick="poDetailSort(\'' + key + '\')" style="cursor:pointer;user-select:none;white-space:nowrap;" '
+        + 'title="Clic para ordenar (asc / desc / original)">' + label + ' <span class="po-sort-ind" style="font-size:10px;opacity:.5;">⇅</span></th>';
+}
+
+function poDetailValue(it, key) {
+    switch (key) {
+        case 'name': return poDetailNorm(it.product_name);
+        case 'ean': return poDetailNorm(it.barcode || '');
+        case 'qty': return parseFloat(it.quantity) || 0;
+        case 'rec': return parseFloat(it.received_qty != null ? it.received_qty : it.quantity) || 0;
+        case 'nc': return parseFloat(it.credited_qty || 0) || 0;
+        case 'cost': return parseFloat(it.unit_cost) || 0;
+        case 'tax': return parseFloat(it.tax_rate) || 0;
+        case 'total': return parseFloat(it.line_total) || 0;
+    }
+    return 0;
+}
+
+function poDetailVisibleItems() {
+    var st = window._poDetail || { items: [], q: '', key: '', dir: 1 };
+    var tokens = poDetailNorm(st.q).split(/\s+/).filter(Boolean);
+    var list = st.items.map(function(it, i) { return { it: it, i: i }; });
+    if (tokens.length) {
+        list = list.filter(function(x) {
+            var hay = poDetailNorm((x.it.product_name || '') + ' ' + (x.it.product_code || '') + ' ' + (x.it.barcode || ''));
+            return tokens.every(function(t) { return hay.indexOf(t) !== -1; });
+        });
+    }
+    if (st.key) {
+        list.sort(function(a, b) {
+            var va = poDetailValue(a.it, st.key), vb = poDetailValue(b.it, st.key);
+            var c = (typeof va === 'string')
+                ? va.localeCompare(vb, 'es', { numeric: true })
+                : (va - vb);
+            return c !== 0 ? c * st.dir : (a.i - b.i);
+        });
+    }
+    return list.map(function(x) { return x.it; });
+}
+
+function poDetailRowsHtml() {
+    var list = poDetailVisibleItems();
+    if (!list.length) {
+        return '<tr><td colspan="8" style="text-align:center;color:var(--color-text-secondary);padding:14px;">Sin resultados para la búsqueda</td></tr>';
+    }
+    var h = '';
+    list.forEach(function(it) {
+        h += '<tr><td>' + esc(it.product_name) +
+            (it.product_code ? '<div style="font-size:11px;color:var(--color-text-secondary);">' + esc(it.product_code) + '</div>' : '') +
+            '</td>';
+        h += '<td style="font-size:12px;white-space:nowrap;">' + esc(it.barcode || '—') + '</td>';
+        h += '<td>' + it.quantity + '</td>';
+        h += '<td>' + (it.received_qty != null ? it.received_qty : it.quantity) + '</td>';
+        h += '<td>' + (it.credited_qty || 0) + '</td>';
+        h += '<td>' + poMoney(it.unit_cost) + '</td>';
+        h += '<td>' + parseFloat(it.tax_rate || 0).toFixed(2) + '</td>';
+        h += '<td>' + poMoney(it.line_total) + '</td>';
+        h += '</tr>';
+    });
+    return h;
+}
+
+function poDetailRefresh() {
+    var st = window._poDetail;
+    if (!st) return;
+    var body = document.getElementById('poDetailBody');
+    if (body) body.innerHTML = poDetailRowsHtml();
+    var cnt = document.getElementById('poDetailCount');
+    if (cnt) {
+        var shown = poDetailVisibleItems().length;
+        cnt.textContent = (st.q.trim() || shown !== st.items.length)
+            ? (shown + ' de ' + st.items.length + ' línea(s)')
+            : (st.items.length + ' línea(s)');
+    }
+    document.querySelectorAll('#poDetailTable thead th[data-sort]').forEach(function(th) {
+        var ind = th.querySelector('.po-sort-ind');
+        if (!ind) return;
+        var active = th.dataset.sort === st.key;
+        ind.textContent = active ? (st.dir === 1 ? '▲' : '▼') : '⇅';
+        ind.style.opacity = active ? '1' : '.5';
+    });
+}
+
+/** Descarga el Excel del detalle con las líneas visibles (filtro y orden actuales). */
+function poDetailExport() {
+    var st = window._poDetail;
+    if (!st || !st.orderId) return;
+    var list = poDetailVisibleItems();
+    if (!list.length) {
+        if (typeof showAlert === 'function') showAlert('No hay líneas para exportar', 'warning');
+        return;
+    }
+    var url = String(window.poDetailUrl || '').replace('action=detail', 'action=detail_export') + '&id=' + encodeURIComponent(st.orderId);
+    if (st.q.trim() || st.key) {
+        url += '&ids=' + list.map(function(it) { return it.id; }).join(',');
+    }
+    window.location.href = url;
+}
+
+function poDetailFilter(q) {
+    if (!window._poDetail) return;
+    window._poDetail.q = String(q || '');
+    poDetailRefresh();
+}
+
+function poDetailSort(key) {
+    var st = window._poDetail;
+    if (!st) return;
+    if (st.key !== key) {
+        st.key = key;
+        st.dir = 1;
+    } else if (st.dir === 1) {
+        st.dir = -1;
+    } else {
+        st.key = '';
+        st.dir = 1;
+    }
+    poDetailRefresh();
+}
+
 function viewPurchase(id) {
     fetch(window.poDetailUrl + '&id=' + id, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
         .then(function(r) { return r.json(); })
@@ -6316,20 +6629,18 @@ function viewPurchase(id) {
                 h += '<p style="margin:0 0 10px;font-size:12px;color:var(--color-text-secondary);">'
                     + 'NC con stock = devolución (sale inventario). Visible en Contabilidad → Trazabilidad de facturas y en Inventario → Trazabilidad.</p>';
             }
-            h += '<table><thead><tr><th>Producto</th><th>EAN</th><th>Cant</th><th>Recibido</th><th>NC</th><th>Costo</th><th>IVA%</th><th>Total</th></tr></thead><tbody>';
-            items.forEach(function(it) {
-                h += '<tr><td>' + esc(it.product_name) +
-                    (it.product_code ? '<div style="font-size:11px;color:var(--color-text-secondary);">' + esc(it.product_code) + '</div>' : '') +
-                    '</td>';
-                h += '<td style="font-size:12px;white-space:nowrap;">' + esc(it.barcode || '—') + '</td>';
-                h += '<td>' + it.quantity + '</td>';
-                h += '<td>' + (it.received_qty != null ? it.received_qty : it.quantity) + '</td>';
-                h += '<td>' + (it.credited_qty || 0) + '</td>';
-                h += '<td>' + poMoney(it.unit_cost) + '</td>';
-                h += '<td>' + parseFloat(it.tax_rate||0).toFixed(2) + '</td>';
-                h += '<td>' + poMoney(it.line_total) + '</td></tr>';
-            });
-            h += '</tbody></table>';
+            window._poDetail = { items: items, q: '', key: '', dir: 1, orderId: o.id };
+            h += '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px;">'
+                + '<input type="search" id="poDetailSearch" class="form-control" style="flex:1;min-width:220px;max-width:420px;" '
+                + 'placeholder="Buscar por nombre, SKU o EAN…" autocomplete="off" oninput="poDetailFilter(this.value)">'
+                + '<span id="poDetailCount" style="font-size:12px;color:var(--color-text-secondary);"></span>'
+                + '<button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto;" onclick="poDetailExport()" '
+                + 'title="Descarga las líneas que se ven (con el filtro y el orden actuales)">Exportar a Excel</button></div>';
+            h += '<table id="poDetailTable"><thead><tr>'
+                + poDetailTh('name', 'Producto') + poDetailTh('ean', 'EAN') + poDetailTh('qty', 'Cant')
+                + poDetailTh('rec', 'Recibido') + poDetailTh('nc', 'NC') + poDetailTh('cost', 'Costo')
+                + poDetailTh('tax', 'IVA%') + poDetailTh('total', 'Total')
+                + '</tr></thead><tbody id="poDetailBody">' + poDetailRowsHtml() + '</tbody></table>';
             var payments = o.payments || [];
             if (payments.length) {
                 h += '<h4 style="margin-top:16px;">Abonos al proveedor</h4>';
@@ -6432,6 +6743,7 @@ function viewPurchase(id) {
             }
             if (o.notes) h += '<p style="margin-top:10px;font-size:13px;"><strong>Notas:</strong> ' + esc(o.notes) + '</p>';
             document.getElementById('purchaseDetailContent').innerHTML = h;
+            if (document.getElementById('poDetailBody')) poDetailRefresh();
             document.getElementById('purchaseDetailModal').style.display = 'flex';
         });
 }

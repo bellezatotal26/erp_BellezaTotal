@@ -49,7 +49,12 @@ class JobHandlers
             throw new \RuntimeException('Archivo CSV no encontrado');
         }
         $importer = new ProductCsvImporter($this->db);
-        $result = $importer->importFromFile($path, (int)($payload['user_id'] ?? 0));
+        $result = $importer->importFromFile(
+            $path,
+            (int)($payload['user_id'] ?? 0),
+            (string)($payload['original_name'] ?? ''),
+            (string)($payload['note'] ?? '')
+        );
         @unlink($path);
         TenantNotifyService::push(
             $this->db,

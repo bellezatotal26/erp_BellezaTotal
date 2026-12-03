@@ -123,6 +123,11 @@ class TenantInventarioController extends TenantController
             $this->detail();
             return;
         }
+        if ($action === 'movements_export' && $this->request->method() === 'POST') {
+            TenantMiddleware::authorize('inventario', 'export');
+            $this->productMovementsExport();
+            return;
+        }
         if ($action === 'product_notes' && $this->request->method() === 'GET') {
             $this->productNotes();
             return;
@@ -227,6 +232,11 @@ class TenantInventarioController extends TenantController
         if ($action === 'import_csv' && $this->request->method() === 'POST') {
             TenantMiddleware::authorize('inventario', 'create');
             $this->importCsv();
+            return;
+        }
+        if ($action === 'inventory_log_note' && $this->request->method() === 'POST') {
+            TenantMiddleware::authorize('inventario', 'edit');
+            $this->addInventoryLogNote();
             return;
         }
         if ($action === 'repair_inflated_costs' && $this->request->method() === 'POST') {
@@ -1363,6 +1373,31 @@ class TenantInventarioController extends TenantController
         }
     }
 
+    /** Nota manual en la Bitácora de inventario (evento general, no ligado a un producto). */
+    private function addInventoryLogNote(): void
+    {
+        $back = '/app/inventario?action=traceability#bitacora-inventario';
+        if (!$this->validateCsrfOrFail($back)) {
+            return;
+        }
+        $note = mb_substr(trim((string)$this->request->post('log_note', '')), 0, 1000);
+        if ($note === '') {
+            $this->respond(false, 'Escriba la nota u observación', $back);
+            return;
+        }
+        \SoftNova\Services\TenantAuditService::safeLog(
+            $this->db,
+            'note',
+            'inventario',
+            'Nota de inventario: ' . $note,
+            null,
+            null,
+            ['note' => $note, 'source' => 'bitacora_inventario'],
+            'info'
+        );
+        $this->respond(true, 'Nota registrada en la bitácora de inventario', $back);
+    }
+
     private function traceability(): void
     {
         // Paginar por movimiento (grupo), no por producto/línea.
@@ -1374,6 +1409,7 @@ class TenantInventarioController extends TenantController
             'from' => $this->normalizeTraceDate((string)$this->request->get('from', '')),
             'to' => $this->normalizeTraceDate((string)$this->request->get('to', '')),
             'product_id' => (int)$this->request->get('product_id', 0) ?: null,
+            'batch_id' => (int)$this->request->get('batch_id', 0) ?: null,
         ];
 
         $probe = $this->stock->listMovementGroups($filters, $perPage, 0);
@@ -1382,11 +1418,40 @@ class TenantInventarioController extends TenantController
             ? $this->stock->listMovementGroups($filters, $perPage, $pagination['offset'])
             : $probe;
 
+        // Bitácora general de inventario (eventos no ligados a un producto): importaciones, notas, bajas por lote...
+        $logAction = trim((string)$this->request->get('log_action', ''));
+        $logPage = max(1, (int)$this->request->get('log_page', 1));
+        $inventoryLog = ['items' => [], 'pagination' => ['page' => 1, 'perPage' => 10, 'total' => 0, 'totalPages' => 1]];
+        try {
+            \SoftNova\Services\InventoryImportLog::backfillLegacyAudit($this->db);
+            \SoftNova\Services\InventoryImportLog::backfillBulkProductUpdates($this->db);
+            $inventoryLog = (new \SoftNova\Services\TenantAuditService($this->db))->listLogs(
+                [
+                    'module' => 'inventario',
+                    // Origen "Importación CSV" del filtro principal → solo eventos de importación.
+                    'action' => $logAction !== '' ? $logAction : (($filters['reference_type'] ?? '') === 'csv_import' ? 'import' : ''),
+                    'q' => $filters['q'] ?? '',
+                    'from' => $filters['from'] ?? '',
+                    'to' => $filters['to'] ?? '',
+                ],
+                $logPage,
+                10
+            );
+        } catch (\Throwable $e) {
+            error_log('inventoryLog: ' . $e->getMessage());
+        }
+
         $this->view('tenant.trazabilidad', $this->tenantViewData([
+            'inventoryLog' => $inventoryLog,
+            'inventoryLogAction' => $logAction,
             'movementGroups' => $result['groups'],
             'movementsLineTotal' => (int)($result['line_total'] ?? 0),
             'movementsTruncated' => !empty($result['truncated']),
             'filters' => $filters,
+            'importBatches' => \SoftNova\Services\InventoryImportLog::recent($this->db, 8),
+            'importBatchDetail' => !empty($filters['batch_id'])
+                ? \SoftNova\Services\InventoryImportLog::find($this->db, (int)$filters['batch_id'])
+                : null,
             'pagination' => $pagination,
             'kardex' => $this->stock->valuedKardex(null, 40),
             'costAlerts' => $this->stock->costVariationAlerts(5.0, 20),
@@ -3143,6 +3208,81 @@ class TenantInventarioController extends TenantController
     }
 
     /** @return array{q:string,type:string,reference_type:string,from:string,to:string,product_id:?int,location:string,category_id:?int} */
+    /**
+     * Excel de los movimientos que el usuario ve (filtrados/ordenados) en el modal
+     * "Trazabilidad del Producto". El navegador envía las filas ya calculadas como JSON.
+     */
+    private function productMovementsExport(): void
+    {
+        if (!$this->validateCsrfOrFail('/app/inventario')) {
+            return;
+        }
+        $decoded = json_decode((string)$this->request->post('rows', ''), true);
+        if (!is_array($decoded) || $decoded === []) {
+            $this->respond(false, 'No hay movimientos para exportar', '/app/inventario');
+            return;
+        }
+        $decoded = array_slice($decoded, 0, 2000);
+        $clean = static function ($v): string {
+            $s = trim((string)$v);
+            // Evita que Excel interprete el texto como fórmula.
+            if ($s !== '' && in_array($s[0], ['=', '+', '-', '@'], true)) {
+                $s = "'" . $s;
+            }
+            return $s;
+        };
+        $rows = [];
+        $in = 0.0;
+        $out = 0.0;
+        foreach ($decoded as $r) {
+            if (!is_array($r)) {
+                continue;
+            }
+            $qty = (float)($r['qty'] ?? 0);
+            $type = (string)($r['type'] ?? '');
+            if ($type === 'Entrada') {
+                $in += $qty;
+            } elseif ($type === 'Salida') {
+                $out += $qty;
+            }
+            $rows[] = [
+                $clean($r['when'] ?? ''),
+                $type,
+                $clean($r['origin'] ?? ''),
+                $qty,
+                $clean($r['detail'] ?? ''),
+            ];
+        }
+        if ($rows === []) {
+            $this->respond(false, 'No hay movimientos para exportar', '/app/inventario');
+            return;
+        }
+        $rows[] = ['TOTAL ENTRADAS', '', '', $in, ''];
+        $rows[] = ['TOTAL SALIDAS', '', '', $out, ''];
+
+        $safe = static function (string $raw, string $fallback, int $max = 50): string {
+            $s = preg_replace('/[^\p{L}\p{N}\-_]+/u', '_', trim($raw)) ?? '';
+            $s = trim(preg_replace('/_+/', '_', $s) ?? '', '_');
+            $s = function_exists('mb_substr') ? mb_substr($s, 0, $max) : substr($s, 0, $max);
+            return $s !== '' ? $s : $fallback;
+        };
+        $name = 'Movimientos_' . $safe((string)$this->request->post('product_code', ''), 'producto', 30)
+            . '_' . $safe((string)$this->request->post('product_name', ''), 'producto', 40)
+            . '_' . date('Ymd_His') . '.xlsx';
+
+        try {
+            \SoftNova\Services\SimpleXlsxWriter::download(
+                $name,
+                ['Fecha', 'Tipo', 'Origen', 'Cantidad', 'Detalle'],
+                $rows,
+                [3 => 'qty']
+            );
+        } catch (\Throwable $e) {
+            error_log('productMovementsExport: ' . $e->getMessage());
+            $this->respond(false, $this->clientErrorMessage($e, 'No se pudo generar el Excel'), '/app/inventario');
+        }
+    }
+
     private function traceabilityExportFilters(): array
     {
         return [
@@ -3154,6 +3294,7 @@ class TenantInventarioController extends TenantController
             'product_id' => (int)$this->request->get('product_id', 0) ?: null,
             'location' => trim((string)$this->request->get('location', '')),
             'category_id' => (int)$this->request->get('category_id', 0) ?: null,
+            'batch_id' => (int)$this->request->get('batch_id', 0) ?: null,
         ];
     }
 
@@ -3323,14 +3464,16 @@ class TenantInventarioController extends TenantController
         @ini_set('memory_limit', '512M');
 
         // Archivos muy grandes: cola + procesamiento extendido (evita timeout del hosting).
+        $origName = basename((string)($_FILES['csv_file']['name'] ?? ''));
+        $importNote = mb_substr(trim((string)$this->request->post('import_note', '')), 0, 1000);
         if ($estimatedRows >= 2000 || $size >= 400000) {
-            $this->importCsvHeavy($tmp, $userId, $estimatedRows);
+            $this->importCsvHeavy($tmp, $userId, $estimatedRows, $origName, $importNote);
             return;
         }
 
         try {
             $importer = new \SoftNova\Services\ProductCsvImporter($this->db);
-            $result = $importer->importFromFile($tmp, $userId);
+            $result = $importer->importFromFile($tmp, $userId, $origName, $importNote);
         } catch (\Throwable $e) {
             $this->respond(false, $e->getMessage(), '/app/inventario');
             return;
@@ -3342,7 +3485,7 @@ class TenantInventarioController extends TenantController
     /**
      * Importación pesada: copia a storage y procesa con límite de tiempo desactivado.
      */
-    private function importCsvHeavy(string $tmp, int $userId, int $estimatedRows): void
+    private function importCsvHeavy(string $tmp, int $userId, int $estimatedRows, string $origName = '', string $importNote = ''): void
     {
         $dir = ROOT_PATH . '/storage/imports';
         if (!is_dir($dir)) {
@@ -3361,7 +3504,7 @@ class TenantInventarioController extends TenantController
 
         try {
             $importer = new \SoftNova\Services\ProductCsvImporter($this->db);
-            $result = $importer->importFromFile($dest, $userId);
+            $result = $importer->importFromFile($dest, $userId, $origName, $importNote);
         } catch (\Throwable $e) {
             @unlink($dest);
             $this->respond(false, $e->getMessage(), '/app/inventario');
@@ -3448,6 +3591,11 @@ class TenantInventarioController extends TenantController
             'skip_reasons' => $result['skip_reasons'] ?? [],
             'errors' => array_slice($errors, 0, 40),
             'costs_corrected' => (int)($result['costs_corrected'] ?? 0),
+            'batch_id' => (int)($result['batch_id'] ?? 0),
+            'stock_adjusted' => (int)($result['stock_adjusted'] ?? 0),
+            'unchanged_stock' => (int)($result['unchanged_stock'] ?? 0),
+            'data_only' => (int)($result['data_only'] ?? 0),
+            'movements' => (int)($result['movements'] ?? 0),
         ];
 
         $this->respond(true, $toast, '/app/inventario', [

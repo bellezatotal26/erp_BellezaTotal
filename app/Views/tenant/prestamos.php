@@ -279,7 +279,7 @@ foreach ($loanSections as $section):
                                 </button>
                                 <?php else: ?>
                                 <button type="button" class="btn btn-sm btn-success"
-                                    onclick="openReturnReceivedModal(<?php echo (int)$loan['id']; ?>, <?php echo (int)$loan['qty_remaining']; ?>, <?php echo (int)($loan['product_stock'] ?? 0); ?>, <?php echo htmlspecialchars(json_encode($prodName, JSON_UNESCAPED_UNICODE), ENT_QUOTES); ?>)">
+                                    onclick="openReturnReceivedModal(<?php echo (int)$loan['id']; ?>, <?php echo (int)$loan['qty_remaining']; ?>, <?php echo (int)($loan['product_stock'] ?? 0); ?>, <?php echo htmlspecialchars(json_encode($prodName, JSON_UNESCAPED_UNICODE), ENT_QUOTES); ?>, <?php echo (int)($loan['product_id'] ?? 0); ?>)">
                                     Devolver
                                 </button>
                                 <?php endif; ?>
@@ -756,7 +756,7 @@ function openLoanHistory(id) {
 </div>
 
 <div id="returnReceivedModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content neumorphic" style="max-width:480px;">
+    <div class="modal-content neumorphic" style="max-width:640px;">
         <div class="modal-header">
             <h3>Devolver préstamo recibido</h3>
             <button type="button" class="modal-close" onclick="document.getElementById('returnReceivedModal').style.display='none'">&times;</button>
@@ -764,9 +764,10 @@ function openLoanHistory(id) {
         <form method="POST" action="<?php echo $base; ?>?action=return_received" data-ajax="true" id="returnReceivedForm">
             <?php echo \SoftNova\Core\csrf_field(); ?>
             <input type="hidden" name="debt_id" id="returnRecvDebtId">
+            <input type="hidden" name="original_product_id" id="returnRecvOriginalProductId" value="">
             <div class="modal-body">
                 <p id="returnRecvProductName" style="font-weight:600;margin-top:0;"></p>
-                <div class="form-group">
+                <div class="form-group" id="returnRecvQtyWrap">
                     <label>Cantidad a devolver *</label>
                     <input type="number" name="quantity" id="returnRecvQty" class="form-control" min="1" required>
                     <small style="color:var(--color-text-secondary);">
@@ -774,6 +775,31 @@ function openLoanHistory(id) {
                         · Stock actual: <span id="returnRecvStock">0</span>
                     </small>
                     <p id="returnRecvPreview" style="margin:8px 0 0;font-size:13px;font-weight:600;color:var(--dmc-0369A1, #0369A1);"></p>
+                </div>
+                <div class="form-group">
+                    <label>¿Qué producto devolverá al prestamista? *</label>
+                    <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+                        <label style="display:flex;align-items:center;gap:8px;font-weight:500;cursor:pointer;">
+                            <input type="radio" name="return_mode" id="returnRecvModeSame" value="same" checked>
+                            El mismo producto que nos prestaron
+                        </label>
+                        <label style="display:flex;align-items:center;gap:8px;font-weight:500;cursor:pointer;">
+                            <input type="radio" name="return_mode" id="returnRecvModeDiff" value="different">
+                            Otro(s) producto(s) diferente(s)
+                        </label>
+                    </div>
+                </div>
+                <div class="form-group" id="returnRecvAltWrap" style="display:none;">
+                    <label>Productos que entrega *</label>
+                    <p style="font-size:12px;color:var(--color-text-secondary);margin:0 0 8px;">
+                        Puede cubrir con varias referencias. La suma debe igualar lo pendiente
+                        (<span id="returnRecvLinesNeed">0</span>). Sale stock de esos productos y se cierra la deuda del original.
+                    </p>
+                    <div id="returnRecvLinesList" style="display:flex;flex-direction:column;gap:10px;"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="addReturnRecvLine()">+ Agregar producto</button>
+                    </div>
+                    <p id="returnRecvLinesSumHint" style="margin:8px 0 0;font-size:13px;font-weight:600;color:var(--dmc-0369A1, #0369A1);"></p>
                 </div>
                 <div id="returnRecvSettleWrap" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:8px;background:var(--dmb-FEF3C7, #FEF3C7);border:1px solid #F59E0B;color:var(--dmc-92400E, #92400E);font-size:13px;">
                     <p style="margin:0 0 8px;" id="returnRecvSettleText"></p>
@@ -783,8 +809,8 @@ function openLoanHistory(id) {
                     </label>
                 </div>
                 <p style="font-size:12px;color:var(--color-text-secondary);margin:0;">
-                    Si hay stock: sale del inventario Prestado y cierra la deuda.
-                    Si ya vendió lo prestado (stock 0): marque la casilla de liquidación para cerrar la deuda sin sacar unidades.
+                    Mismo producto: sale del inventario Prestado. Otro producto: baja stock de lo que entrega y cierra la deuda del original.
+                    Si ya vendió lo prestado (stock 0): marque liquidación sin salida física.
                 </p>
             </div>
             <div class="modal-footer">
@@ -1461,9 +1487,224 @@ function openReceivedModal() {
     if (name && name.style.display !== 'none') setTimeout(function () { name.focus(); }, 50);
 }
 
-function openReturnReceivedModal(id, maxQty, stockQty, name) {
+var returnRecvLineSeq = 0;
+
+function getReturnRecvNeedQty() {
+    var maxEl = document.getElementById('returnRecvMax');
+    var qtyEl = document.getElementById('returnRecvQty');
+    var max = parseInt(maxEl ? maxEl.textContent : '0', 10) || 0;
+    var qty = parseInt(qtyEl ? qtyEl.value : '0', 10) || 0;
+    if (qty <= 0) qty = max;
+    return Math.min(max, Math.max(0, qty));
+}
+
+function updateReturnRecvLinesHint() {
+    var need = getReturnRecvNeedQty();
+    var needEl = document.getElementById('returnRecvLinesNeed');
+    if (needEl) needEl.textContent = String(need);
+    var sum = 0;
+    document.querySelectorAll('#returnRecvLinesList .return-recv-line-qty').forEach(function (inp) {
+        sum += parseInt(inp.value || '0', 10) || 0;
+    });
+    var hint = document.getElementById('returnRecvLinesSumHint');
+    if (!hint) return;
+    var rem = need - sum;
+    if (sum === need && need > 0) {
+        hint.style.color = 'var(--dmc-15803D, #15803D)';
+        hint.textContent = 'OK: ' + sum + ' / ' + need + ' uds asignadas.';
+    } else {
+        hint.style.color = rem < 0 ? 'var(--dmc-DC2626, #DC2626)' : 'var(--dmc-B45309, #B45309)';
+        hint.textContent = 'Asignadas ' + sum + ' / ' + need
+            + (rem > 0 ? (' · faltan ' + rem) : (rem < 0 ? (' · sobran ' + Math.abs(rem)) : ''));
+    }
+}
+
+function clearReturnRecvLines() {
+    var list = document.getElementById('returnRecvLinesList');
+    if (list) list.innerHTML = '';
+}
+
+function addReturnRecvLine(preselect) {
+    var list = document.getElementById('returnRecvLinesList');
+    if (!list) return;
+    returnRecvLineSeq += 1;
+    var row = document.createElement('div');
+    row.className = 'return-recv-line-row';
+    row.style.cssText = 'border:1px solid var(--color-border);border-radius:8px;padding:10px;background:var(--bg-card,#fff);';
+    row.innerHTML =
+        '<div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">'
+        + '<div style="width:88px;flex-shrink:0;">'
+        + '<label style="font-size:12px;">Cant.</label>'
+        + '<input type="number" class="form-control return-recv-line-qty" name="return_line_qty[]" min="1" value="1" required>'
+        + '</div>'
+        + '<div style="flex:1;min-width:200px;">'
+        + '<label style="font-size:12px;">Producto</label>'
+        + '<input type="hidden" class="return-recv-line-product-id" name="return_line_product_id[]" value="">'
+        + '<input type="text" class="form-control return-recv-line-search" autocomplete="off" placeholder="Buscar producto propio…">'
+        + '<div class="product-picker-results return-recv-line-results" style="display:none;"></div>'
+        + '<div class="product-picker-selected return-recv-line-selected" style="display:none;"></div>'
+        + '</div>'
+        + '<button type="button" class="btn btn-sm btn-danger" style="margin-top:22px;" title="Quitar">×</button>'
+        + '</div>';
+    list.appendChild(row);
+
+    var qtyInp = row.querySelector('.return-recv-line-qty');
+    var search = row.querySelector('.return-recv-line-search');
+    var results = row.querySelector('.return-recv-line-results');
+    var selected = row.querySelector('.return-recv-line-selected');
+    var hid = row.querySelector('.return-recv-line-product-id');
+    var removeBtn = row.querySelector('.btn-danger');
+
+    function pick(p) {
+        if (!p || !hid) return;
+        var orig = (document.getElementById('returnRecvOriginalProductId') || {}).value || '';
+        if (String(p.id) === String(orig)) {
+            if (typeof showAlert === 'function') {
+                showAlert('Elija un producto distinto al prestado, o use «El mismo producto».', 'error');
+            }
+            return;
+        }
+        hid.value = String(p.id);
+        if (selected) {
+            selected.style.display = '';
+            selected.innerHTML = '<strong>' + escHtml(productLabel(p)) + '</strong>'
+                + ' <span style="color:var(--color-text-secondary);">stock ' + escHtml(p.stock) + '</span>'
+                + ' <button type="button" class="btn btn-sm btn-secondary" style="margin-left:8px;">Cambiar</button>';
+            var ch = selected.querySelector('button');
+            if (ch) {
+                ch.addEventListener('click', function () {
+                    hid.value = '';
+                    selected.style.display = 'none';
+                    selected.innerHTML = '';
+                    if (search) { search.style.display = ''; search.value = ''; search.focus(); }
+                });
+            }
+        }
+        if (search) { search.value = ''; search.style.display = 'none'; }
+        if (results) { results.style.display = 'none'; results.innerHTML = ''; }
+        updateReturnRecvLinesHint();
+    }
+
+    var timer = null;
+    function runSearch(autoExact) {
+        var q = (search.value || '').trim();
+        if (q.length < 1) {
+            if (results) { results.style.display = 'none'; results.innerHTML = ''; }
+            return;
+        }
+        searchProductsRemote(q, function (list) {
+            var orig = (document.getElementById('returnRecvOriginalProductId') || {}).value || '';
+            list = (list || []).filter(function (p) { return String(p.id) !== String(orig); });
+            if (autoExact && list.length) {
+                var ql = q.toLowerCase();
+                var exact = list.find(function (p) {
+                    return String(p.code || '').toLowerCase() === ql
+                        || String(p.barcode || '').toLowerCase() === ql;
+                }) || (list.length === 1 ? list[0] : null);
+                if (exact) {
+                    pick(exact);
+                    return;
+                }
+            }
+            if (!results) return;
+            if (!list.length) {
+                results.style.display = '';
+                results.innerHTML = '<div class="product-picker-row" style="cursor:default;color:var(--color-text-secondary);">Sin coincidencias</div>';
+                return;
+            }
+            results.style.display = '';
+            results.innerHTML = '';
+            list.forEach(function (p) {
+                var r = document.createElement('div');
+                r.className = 'product-picker-row';
+                r.innerHTML = '<span>' + escHtml(productLabel(p)) + '</span>'
+                    + '<span style="color:var(--color-text-secondary);">stock ' + escHtml(p.stock) + '</span>';
+                r.addEventListener('click', function () { pick(p); });
+                results.appendChild(r);
+            });
+        }, 'owned');
+    }
+
+    if (search) {
+        search.addEventListener('input', function () {
+            clearTimeout(timer);
+            timer = setTimeout(function () { runSearch(false); }, 220);
+        });
+        search.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(timer);
+                runSearch(true);
+            }
+        });
+    }
+    if (qtyInp) qtyInp.addEventListener('input', updateReturnRecvLinesHint);
+    if (removeBtn) {
+        removeBtn.addEventListener('click', function () {
+            row.remove();
+            updateReturnRecvLinesHint();
+            if (!document.querySelectorAll('#returnRecvLinesList .return-recv-line-row').length) {
+                addReturnRecvLine();
+            }
+        });
+    }
+    if (preselect) pick(preselect);
+    updateReturnRecvLinesHint();
+}
+
+function toggleReturnRecvMode() {
+    var diff = document.getElementById('returnRecvModeDiff');
+    var wrap = document.getElementById('returnRecvAltWrap');
+    var show = !!(diff && diff.checked);
+    if (wrap) wrap.style.display = show ? '' : 'none';
+    if (show) {
+        clearReturnRecvLines();
+        addReturnRecvLine();
+        updateReturnRecvLinesHint();
+        syncReturnRecvSettleVisibility(true);
+    } else {
+        clearReturnRecvLines();
+        syncReturnRecvSettleVisibility(false);
+    }
+    updateReturnRecvPreview();
+}
+
+function syncReturnRecvSettleVisibility(forceHide) {
+    var settleWrap = document.getElementById('returnRecvSettleWrap');
+    var settleCb = document.getElementById('returnRecvSettle');
+    var settleText = document.getElementById('returnRecvSettleText');
+    var qtyEl = document.getElementById('returnRecvQty');
+    var stock = parseInt((qtyEl && qtyEl.dataset.currentStock) || '0', 10) || 0;
+    var qty = getReturnRecvNeedQty();
+    var diffMode = document.getElementById('returnRecvModeDiff');
+    var isDiff = !!(diffMode && diffMode.checked);
+    if (forceHide || isDiff) {
+        // En sustitución se exige stock del producto alterno; el settle aplica al mismo SKU.
+        if (settleWrap) settleWrap.style.display = 'none';
+        if (settleCb) { settleCb.checked = false; settleCb.required = false; }
+        return;
+    }
+    var needSettle = stock < qty;
+    if (!settleWrap) return;
+    if (needSettle) {
+        settleWrap.style.display = 'block';
+        if (settleText) {
+            settleText.innerHTML = 'Stock actual <strong>' + stock + '</strong> e intenta devolver <strong>'
+                + qty + '</strong>. Si ya vendió o usó lo que le prestaron, cierre la deuda aquí '
+                + '(no baja más el stock). Si el producto sigue en tienda, corrija el inventario antes.';
+        }
+        if (settleCb) settleCb.required = true;
+    } else {
+        settleWrap.style.display = 'none';
+        if (settleCb) { settleCb.checked = false; settleCb.required = false; }
+    }
+}
+
+function openReturnReceivedModal(id, maxQty, stockQty, name, originalProductId) {
     document.getElementById('returnRecvDebtId').value = id;
     document.getElementById('returnRecvMax').textContent = maxQty;
+    var origEl = document.getElementById('returnRecvOriginalProductId');
+    if (origEl) origEl.value = originalProductId || '';
     var stockEl = document.getElementById('returnRecvStock');
     var stock = parseInt(stockQty, 10);
     if (isNaN(stock)) stock = 0;
@@ -1473,32 +1714,12 @@ function openReturnReceivedModal(id, maxQty, stockQty, name) {
     qtyEl.max = maxQty;
     qtyEl.dataset.currentStock = String(stock);
     document.getElementById('returnRecvProductName').textContent = 'Prestado a nosotros: ' + (name || 'Producto');
+    var same = document.getElementById('returnRecvModeSame');
+    if (same) same.checked = true;
+    clearReturnRecvLines();
+    toggleReturnRecvMode();
     updateReturnRecvPreview();
-
-    var settleWrap = document.getElementById('returnRecvSettleWrap');
-    var settleCb = document.getElementById('returnRecvSettle');
-    var settleText = document.getElementById('returnRecvSettleText');
-    var needSettle = stock < parseInt(maxQty, 10);
-    if (settleWrap) {
-        if (needSettle) {
-            settleWrap.style.display = 'block';
-            if (settleText) {
-                settleText.innerHTML = 'Stock actual <strong>' + stock + '</strong> e intenta devolver <strong>'
-                    + maxQty + '</strong>. Si ya vendió o usó lo que le prestaron, cierre la deuda aquí '
-                    + '(no baja más el stock). Si el producto sigue en tienda, corrija el inventario antes.';
-            }
-            if (settleCb) {
-                settleCb.checked = false;
-                settleCb.required = true;
-            }
-        } else {
-            settleWrap.style.display = 'none';
-            if (settleCb) {
-                settleCb.checked = false;
-                settleCb.required = false;
-            }
-        }
-    }
+    syncReturnRecvSettleVisibility(false);
     document.getElementById('returnReceivedModal').style.display = 'flex';
 }
 
@@ -1506,6 +1727,11 @@ function updateReturnRecvPreview() {
     var qtyEl = document.getElementById('returnRecvQty');
     var preview = document.getElementById('returnRecvPreview');
     if (!qtyEl || !preview) return;
+    var diffMode = document.getElementById('returnRecvModeDiff');
+    if (diffMode && diffMode.checked) {
+        preview.innerHTML = 'Modo sustitución: baja stock de los productos que entregue y cierra la deuda del original.';
+        return;
+    }
     var stock = parseInt(qtyEl.dataset.currentStock || '0', 10);
     if (isNaN(stock)) stock = 0;
     var qty = parseInt(qtyEl.value || '0', 10);
@@ -1547,9 +1773,19 @@ function updateLoanStockHint() {
     var reason = document.getElementById('loanReason');
     if (qty) qty.addEventListener('input', updateLoanStockHint);
     var recvQty = document.getElementById('returnRecvQty');
-    if (recvQty) recvQty.addEventListener('input', updateReturnRecvPreview);
+    if (recvQty) {
+        recvQty.addEventListener('input', function () {
+            updateReturnRecvPreview();
+            updateReturnRecvLinesHint();
+            syncReturnRecvSettleVisibility(false);
+        });
+    }
     var returnQty = document.getElementById('returnQty');
     if (returnQty) returnQty.addEventListener('input', updateReturnLinesHint);
+    var recvSame = document.getElementById('returnRecvModeSame');
+    var recvDiff = document.getElementById('returnRecvModeDiff');
+    if (recvSame) recvSame.addEventListener('change', toggleReturnRecvMode);
+    if (recvDiff) recvDiff.addEventListener('change', toggleReturnRecvMode);
     if (reason) reason.addEventListener('change', function(){
         var req = document.getElementById('loanNoteReq');
         var note = document.getElementById('loanNote');
@@ -1643,11 +1879,51 @@ function updateLoanStockHint() {
             if (qtyEl) qtyEl.value = String(sum);
         }, true);
     }
+    var recvForm = document.getElementById('returnReceivedForm');
+    if (recvForm) {
+        recvForm.addEventListener('submit', function (e) {
+            var diffMode = document.getElementById('returnRecvModeDiff');
+            if (!(diffMode && diffMode.checked)) return;
+            var rows = document.querySelectorAll('#returnRecvLinesList .return-recv-line-row');
+            if (!rows.length) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (typeof showAlert === 'function') showAlert('Agregue al menos un producto a devolver', 'error');
+                return false;
+            }
+            var sum = 0;
+            var incomplete = false;
+            rows.forEach(function (row) {
+                var hid = row.querySelector('.return-recv-line-product-id');
+                var q = parseInt((row.querySelector('.return-recv-line-qty') || {}).value || '0', 10) || 0;
+                if (!hid || !hid.value || q <= 0) incomplete = true;
+                sum += q;
+            });
+            if (incomplete) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (typeof showAlert === 'function') showAlert('Complete producto y cantidad en cada línea', 'error');
+                return false;
+            }
+            var need = getReturnRecvNeedQty();
+            if (sum !== need) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (typeof showAlert === 'function') {
+                    showAlert('La suma de líneas (' + sum + ') debe ser ' + need + ' uds', 'error');
+                }
+                return false;
+            }
+            var qtyEl = document.getElementById('returnRecvQty');
+            if (qtyEl) qtyEl.value = String(sum);
+        }, true);
+    }
 
     if (window.SoftNovaBarcode && typeof SoftNovaBarcode.onScan === 'function') {
         SoftNovaBarcode.onScan(function (code, product) {
             var loanOpen = document.getElementById('loanModal') && document.getElementById('loanModal').style.display !== 'none';
             var retOpen = document.getElementById('returnModal') && document.getElementById('returnModal').style.display !== 'none';
+            var retRecvOpen = document.getElementById('returnReceivedModal') && document.getElementById('returnReceivedModal').style.display !== 'none';
             var recvOpen = document.getElementById('receivedModal') && document.getElementById('receivedModal').style.display !== 'none';
             if (!product) return false;
             if (loanOpen) {
@@ -1716,6 +1992,52 @@ function updateLoanStockHint() {
                     if (search) search.style.display = 'none';
                     if (results) { results.style.display = 'none'; results.innerHTML = ''; }
                     updateReturnLinesHint();
+                }
+                return true;
+            }
+            if (retRecvOpen) {
+                var diffRecv = document.getElementById('returnRecvModeDiff');
+                if (diffRecv && !diffRecv.checked) {
+                    diffRecv.checked = true;
+                    toggleReturnRecvMode();
+                }
+                var emptyRecv = null;
+                document.querySelectorAll('#returnRecvLinesList .return-recv-line-row').forEach(function (row) {
+                    var hidR = row.querySelector('.return-recv-line-product-id');
+                    if (hidR && !hidR.value && !emptyRecv) emptyRecv = row;
+                });
+                if (!emptyRecv) {
+                    addReturnRecvLine(product);
+                } else {
+                    var hid2 = emptyRecv.querySelector('.return-recv-line-product-id');
+                    var search2 = emptyRecv.querySelector('.return-recv-line-search');
+                    var selected2 = emptyRecv.querySelector('.return-recv-line-selected');
+                    var results2 = emptyRecv.querySelector('.return-recv-line-results');
+                    var orig2 = (document.getElementById('returnRecvOriginalProductId') || {}).value || '';
+                    if (String(product.id) === String(orig2)) {
+                        if (typeof showAlert === 'function') {
+                            showAlert('Elija un producto distinto al prestado', 'error');
+                        }
+                        return true;
+                    }
+                    hid2.value = String(product.id);
+                    if (selected2) {
+                        selected2.style.display = '';
+                        selected2.innerHTML = '<strong>' + escHtml(productLabel(product)) + '</strong>'
+                            + ' <button type="button" class="btn btn-sm btn-secondary" style="margin-left:8px;">Cambiar</button>';
+                        var ch2 = selected2.querySelector('button');
+                        if (ch2) {
+                            ch2.addEventListener('click', function () {
+                                hid2.value = '';
+                                selected2.style.display = 'none';
+                                selected2.innerHTML = '';
+                                if (search2) { search2.style.display = ''; search2.focus(); }
+                            });
+                        }
+                    }
+                    if (search2) search2.style.display = 'none';
+                    if (results2) { results2.style.display = 'none'; results2.innerHTML = ''; }
+                    updateReturnRecvLinesHint();
                 }
                 return true;
             }

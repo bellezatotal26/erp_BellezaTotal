@@ -136,6 +136,12 @@ class PurchaseBudgetService
         $out = ['count' => 0, 'total' => 0.0, 'discounts' => 0.0];
         $dateExpr = 'DATE(COALESCE(i.warehouse_date, i.invoice_date, i.created_at))';
         try {
+            // Sanea imports ya recibidos que quedaron mal en pending/processing.
+            try {
+                (new PurchaseInvoiceImportService($this->db))->healStuckConfirmedImports();
+            } catch (\Throwable $e) {
+                // no bloquear semáforo
+            }
             $stmt = $this->db->prepare(
                 "SELECT i.subtotal, i.tax_total,
                         COALESCE(i.early_payment_discount_pct, 0) early_pct,
@@ -146,6 +152,11 @@ class PurchaseBudgetService
                    ON po.id = i.linked_order_id AND po.status IN ('draft', 'ordered')
                  WHERE i.status = 'pending'
                    AND po.id IS NULL
+                   AND NOT EXISTS (
+                        SELECT 1 FROM purchase_orders rx
+                        WHERE rx.status = 'received'
+                          AND (rx.id = i.purchase_order_id OR rx.invoice_import_id = i.id)
+                   )
                    AND {$dateExpr} BETWEEN ? AND ?"
             );
             $stmt->execute([$from, $to]);

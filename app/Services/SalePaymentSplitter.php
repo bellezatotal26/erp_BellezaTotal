@@ -12,7 +12,7 @@ class SalePaymentSplitter
      * @param mixed $raw Lista asociativa/plana de payment_splits
      * @return array{
      *   method:string,
-     *   splits:list<array{method:string,amount:float}>,
+     *   splits:list<array{method:string,amount:float,card_origin:?string}>,
      *   cash_total:float,
      *   label:string
      * }
@@ -32,33 +32,57 @@ class SalePaymentSplitter
                     'label' => PaymentMethodCatalog::label($method, $db),
                 ];
             }
-            $splits = [['method' => $method, 'amount' => $expectedAmount]];
+            $splits = [[
+                'method' => $method,
+                'amount' => $expectedAmount,
+                'card_origin' => null,
+            ]];
         }
 
+        // Fusionar mismo medio + mismo origen (nacional/internacional).
         $merged = [];
         foreach ($splits as $row) {
             $m = $row['method'];
-            $a = $row['amount'];
-            if (!isset($merged[$m])) {
-                $merged[$m] = 0.0;
+            $origin = $row['card_origin'] ?? null;
+            if (!in_array($m, CommissionService::GATEWAY_METHODS, true)) {
+                $origin = null;
+            } elseif ($origin === null || $origin === '') {
+                $origin = 'national';
             }
-            $merged[$m] = round($merged[$m] + $a, 2);
+            $key = $m . '|' . ($origin ?? '');
+            if (!isset($merged[$key])) {
+                $merged[$key] = [
+                    'method' => $m,
+                    'amount' => 0.0,
+                    'card_origin' => $origin,
+                ];
+            }
+            $merged[$key]['amount'] = round($merged[$key]['amount'] + $row['amount'], 2);
         }
 
         $out = [];
         $cashTotal = 0.0;
         $parts = [];
-        foreach ($merged as $method => $amount) {
+        foreach ($merged as $row) {
+            $amount = round((float)$row['amount'], 2);
             if ($amount <= 0.009) {
                 continue;
             }
-            $amount = round($amount, 2);
-            $out[] = ['method' => $method, 'amount' => $amount];
+            $method = $row['method'];
+            $origin = $row['card_origin'] ?? null;
+            $out[] = [
+                'method' => $method,
+                'amount' => $amount,
+                'card_origin' => $origin,
+            ];
             if (PaymentMethodCatalog::affectsCash($method)) {
                 $cashTotal = round($cashTotal + $amount, 2);
             }
-            $parts[] = PaymentMethodCatalog::label($method, $db) . ' '
-                . number_format($amount, 2, '.', '');
+            $label = PaymentMethodCatalog::label($method, $db);
+            if ($origin === 'international') {
+                $label .= ' intl';
+            }
+            $parts[] = $label . ' ' . number_format($amount, 2, '.', '');
         }
 
         if ($out === [] && $expectedAmount > 0.009) {
@@ -94,7 +118,7 @@ class SalePaymentSplitter
      * Extrae payment_splits de un array POST / payload (incluye claves planas).
      *
      * @param array<string,mixed> $source
-     * @return list<array{method:string,amount:float}>
+     * @return list<array{method:string,amount:float,card_origin:?string}>
      */
     public static function extractFromArray(array $source): array
     {
@@ -117,7 +141,7 @@ class SalePaymentSplitter
 
     /**
      * @param mixed $raw
-     * @return list<array{method:string,amount:float}>
+     * @return list<array{method:string,amount:float,card_origin:?string}>
      */
     public static function normalizeList($raw): array
     {
@@ -138,7 +162,15 @@ class SalePaymentSplitter
             if ($amount <= 0) {
                 continue;
             }
-            $out[] = ['method' => $method, 'amount' => $amount];
+            $origin = SalePaymentService::normalizeCardOrigin($row['card_origin'] ?? $row['origin'] ?? null);
+            if (!in_array($method, CommissionService::GATEWAY_METHODS, true)) {
+                $origin = null;
+            }
+            $out[] = [
+                'method' => $method,
+                'amount' => $amount,
+                'card_origin' => $origin,
+            ];
         }
         return $out;
     }

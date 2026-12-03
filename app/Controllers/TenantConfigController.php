@@ -251,6 +251,8 @@ class TenantConfigController extends Controller
                 $auditSvcClass = \SoftNova\Services\TenantAuditService::class;
                 if (class_exists($auditSvcClass) && method_exists($auditSvcClass, 'listLogs')) {
                     $auditSvc = new $auditSvcClass($this->db);
+                    \SoftNova\Services\InventoryImportLog::backfillLegacyAudit($this->db);
+                    \SoftNova\Services\InventoryImportLog::backfillBulkProductUpdates($this->db);
                     $auditPage = max(1, (int)$this->request->get('audit_page', 1));
                     $auditResult = $auditSvc->listLogs($auditFilters, $auditPage, 25);
                     $auditLogs = $auditResult['items'];

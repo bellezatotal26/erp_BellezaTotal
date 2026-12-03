@@ -449,6 +449,13 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
                     <option value="all" <?php echo ($filters['record_status'] ?? '')==='all'?'selected':''; ?>>Todas</option>
                 </select>
             </div>
+            <div class="form-group" style="margin:0;min-width:170px;">
+                <label>Productos <span class="field-tip" data-tip="Producto comodín: ítem libre con nombre y precio escritos al vender en Caja/Ventas. Este filtro muestra solo las ventas que incluyen al menos una línea comodín." tabindex="0">?</span></label>
+                <select class="form-control" name="comodin">
+                    <option value="">Todas las ventas</option>
+                    <option value="1" <?php echo ($filters['comodin'] ?? '') === '1' ? 'selected' : ''; ?>>Con producto comodín</option>
+                </select>
+            </div>
             <button class="btn btn-primary" type="submit">Filtrar</button>
             <a class="btn btn-secondary" href="<?php echo $ventasBase; ?>">Limpiar</a>
         </form>
@@ -498,6 +505,18 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
                                 <div><span class="badge badge-warning" title="<?php echo htmlspecialchars($ncTip); ?>">Devuelta</span></div>
                             <?php elseif ($ncTot > 0.009): ?>
                                 <div><span class="badge badge-info" title="<?php echo htmlspecialchars($ncTip); ?>">Con NC</span></div>
+                            <?php endif; ?>
+                            <?php $cmdLines = (array)($sale['comodin_lines'] ?? []); ?>
+                            <?php if ($cmdLines !== []):
+                                $cmdTip = implode(' | ', array_map(static fn($l) => ($l['name'] !== '' ? $l['name'] : 'Comodín') . ' x' . rtrim(rtrim(number_format((float)$l['qty'], 2, '.', ''), '0'), '.') . ' — ' . number_format((float)$l['subtotal'], 0, ',', '.'), $cmdLines));
+                                $cmdFirst = (string)($cmdLines[0]['name'] ?? '');
+                                ?>
+                                <div style="margin-top:2px;max-width:240px;" title="<?php echo htmlspecialchars($cmdTip); ?>">
+                                    <span class="badge badge-warning">Comodín</span>
+                                    <span style="font-size:11px;color:var(--color-text-secondary);">
+                                        <?php echo htmlspecialchars(mb_strlen($cmdFirst) > 34 ? mb_substr($cmdFirst, 0, 31) . '…' : $cmdFirst); ?><?php echo count($cmdLines) > 1 ? ' +' . (count($cmdLines) - 1) : ''; ?>
+                                    </span>
+                                </div>
                             <?php endif; ?>
                             <?php if ($saleObs !== ''): ?>
                                 <div style="font-size:11px;color:var(--color-text-secondary);margin-top:2px;max-width:220px;" title="<?php echo htmlspecialchars($saleObs); ?>">
@@ -830,6 +849,13 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
                     <select name="payment_method" id="editPayMethodSelect" class="form-control" data-custom-other="payment_method">
                         <?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?>
                     </select>
+                    <div id="editPayCardOriginWrap" style="margin-top:8px;display:none;">
+                        <label style="font-size:12px;">Origen tarjeta / link</label>
+                        <select name="card_origin" id="editPayCardOrigin" class="form-control">
+                            <option value="national" selected>Nacional</option>
+                            <option value="international">Internacional</option>
+                        </select>
+                    </div>
                 </div>
                 <div id="editPayMixedWrap" style="display:none;">
                     <div id="editPayMixedRows"></div>
@@ -866,7 +892,14 @@ $sumPalette = ['#10B981', '#3B82F6', '#8B5CF6', '#F59E0B', '#EC4899', '#14B8A6',
             <input type="hidden" name="sale_id" id="paySaleId">
             <p id="payInfo" style="margin-bottom:10px;"></p>
             <div class="form-group"><label>Monto * <span class="field-tip" data-tip="Cantidad que el cliente abona ahora. No puede superar el saldo pendiente (total − notas de crédito − abonos previos). Confirme la factura antes de guardar.">?</span></label><input type="text" name="amount" id="payAmount" class="form-control money-input" data-money="1" inputmode="decimal" required placeholder="0"></div>
-            <div class="form-group"><label>Método <span class="field-tip" data-tip="Medio de pago de este abono.">?</span></label><select name="payment_method" class="form-control" data-custom-other="payment_method"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></select></div>
+            <div class="form-group"><label>Método <span class="field-tip" data-tip="Medio de pago de este abono.">?</span></label><select name="payment_method" id="payMethodSelect" class="form-control" data-custom-other="payment_method"><?php echo \SoftNova\Services\PaymentMethodCatalog::optionsHtml('cash', true, \SoftNova\Core\TenantMiddleware::getDb()); ?></select></div>
+            <div class="form-group" id="payCardOriginWrap" style="display:none;">
+                <label>Origen tarjeta / link <span class="field-tip" data-tip="Nacional (por defecto) o Internacional para calcular la comisión Bold correcta.">?</span></label>
+                <select name="card_origin" id="payCardOrigin" class="form-control">
+                    <option value="national" selected>Nacional</option>
+                    <option value="international">Internacional</option>
+                </select>
+            </div>
             <div class="form-group"><label>Notas / referencia <span class="field-tip" data-tip="Referencia del abono (número de transferencia, recibo, etc.). No es el monto.">?</span></label><input type="text" name="notes" class="form-control" placeholder="Ej: transferencia #123"></div>
             <div class="modal-footer"><button type="button" class="btn btn-secondary" onclick="document.getElementById('paymentModal').style.display='none'">Cancelar</button><button type="submit" class="btn btn-success">Registrar Abono</button></div>
         </form>

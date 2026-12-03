@@ -253,6 +253,7 @@ class TenantAuditService
             'cash_session', 'cash_movement' => '/app/caja',
             'user' => '/app/configuracion#usuarios',
             'product', 'stock_movement' => '/app/inventario',
+            'inventory_import' => '/app/inventario?action=traceability&reference_type=csv_import&batch_id=',
             'purchase_order', 'purchase_invoice', 'purchase_credit_note', 'supplier_payment' => '/app/compras?action=facturas',
             'accounting_entry' => '/app/contabilidad?tab=entries',
             'payroll_run' => '/app/nomina?tab=runs&action=run_detail&id=',
@@ -267,7 +268,7 @@ class TenantAuditService
             return null;
         }
 
-        if (in_array($entityType, ['payroll_run', 'bank_statement', 'bold_settlement'], true)) {
+        if (in_array($entityType, ['payroll_run', 'bank_statement', 'bold_settlement', 'inventory_import'], true)) {
             $path .= $entityId;
         }
 
@@ -362,7 +363,7 @@ class TenantAuditService
             "SELECT {$select}
              FROM audit_logs
              WHERE {$whereSql}
-             ORDER BY id DESC
+             ORDER BY created_at DESC, id DESC
              LIMIT {$perPage} OFFSET {$offset}"
         );
         $stmt->execute($params);
@@ -514,6 +515,7 @@ class TenantAuditService
             'sale' => [['sale', $entityId], ['return', $entityId], ['sale_credit_note', $entityId]],
             'purchase_order', 'purchase_invoice' => [['purchase_order', $entityId], ['purchase', $entityId]],
             'purchase_credit_note' => [['purchase_credit_note', $entityId]],
+            'inventory_import' => [['csv_import', $entityId]],
             'product' => [],
             'stock_movement' => [],
             default => [],

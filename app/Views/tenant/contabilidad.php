@@ -1434,45 +1434,133 @@ foreach ($accounts as $account) {
                         </select>
                     </div>
                 </div>
-                <h4 style="margin:18px 0 10px;">Comisión de pasarela (datáfono / link de pago)</h4>
+                <h4 style="margin:18px 0 10px;">Comisión de pasarela (Bold / datáfono / link)</h4>
                 <div class="form-group"><label><input type="checkbox" name="gateway_auto" value="1" <?php echo !empty($commissionCfg['gateway_auto']) ? 'checked' : ''; ?>> Generar automáticamente al registrar el pago</label></div>
                 <?php
-                $dpFee = (float)($commissionCfg['dataphone_fixed_fee'] ?? 0);
-                $dpFeeTxt = $dpFee > 0
-                    ? number_format($dpFee, (int)($currency['decimals'] ?? 0), $currency['decimal'] ?? ',', $currency['thousands'] ?? '.')
-                    : '';
+                $gwProfiles = $commissionCfg['gateway_profiles'] ?? \SoftNova\Services\CommissionService::gatewayProfileCatalog();
+                $gwMap = $commissionCfg['gateway_method_map'] ?? [
+                    'debit_card' => 'dp_debit_national',
+                    'credit_card' => 'dp_credit_national',
+                    'payment_link' => 'ol_credit_national',
+                ];
+                $gwGroups = [
+                    'dataphone' => ['title' => 'Datáfono', 'hint' => 'Tarjetas en el datáfono Bold'],
+                    'online' => ['title' => 'Pagos en línea / Link', 'hint' => 'Link de pago y checkout web'],
+                    'wallet' => ['title' => 'QR y billeteras', 'hint' => 'Nequi Push, QR Pro, Vanti, SonoQR'],
+                ];
+                $moneyDec = (int)($currency['decimals'] ?? 0);
+                $moneyDecSep = $currency['decimal'] ?? ',';
+                $moneyThoSep = $currency['thousands'] ?? '.';
+                $fmtGwFixed = static function (float $n) use ($moneyDec, $moneyDecSep, $moneyThoSep): string {
+                    if ($n <= 0) {
+                        return '';
+                    }
+                    return number_format($n, $moneyDec, $moneyDecSep, $moneyThoSep);
+                };
+                $boldDefaultsJson = json_encode(
+                    \SoftNova\Services\CommissionService::gatewayProfileCatalog(),
+                    JSON_UNESCAPED_UNICODE
+                );
                 ?>
-                <div class="gateway-dataphone-box">
-                    <div class="gateway-dataphone-box__head">
-                        <strong>Datáfono</strong>
-                        <small>Aplica a cada pago con tarjeta débito o crédito: costo fijo por transacción + % según el tipo de tarjeta.</small>
+                <div class="gw-rates" id="gwRatesPanel" data-bold-defaults="<?php echo htmlspecialchars($boldDefaultsJson ?: '{}'); ?>">
+                    <div class="gw-rates__toolbar">
+                        <p class="gw-rates__intro">Configure % y costo fijo por tipo de cobro (referencia Bold). En Caja/Ventas se usa el perfil asignado a débito, crédito o link; si el cobro es <strong>Internacional</strong>, se aplica el perfil *_intl correspondiente.</p>
+                        <button type="button" class="btn btn-sm btn-secondary" id="gwApplyBoldBtn" title="Rellena los campos con las tarifas Bold de referencia; debe guardar después">Aplicar tarifas Bold</button>
                     </div>
-                    <div class="form-grid">
-                        <div class="form-group">
-                            <label>Costo fijo por transacción ($)</label>
-                            <input class="form-control money-input" type="text" inputmode="decimal" data-money="1" autocomplete="off"
-                                   name="dataphone_fixed_fee" placeholder="0" value="<?php echo htmlspecialchars($dpFeeTxt); ?>">
+                    <div class="gw-rates__map">
+                        <strong>Al cobrar en el ERP, usar:</strong>
+                        <div class="gw-rates__map-grid">
+                            <?php
+                            $mapSelects = [
+                                'debit_card' => ['name' => 'gw_map_debit', 'label' => 'Tarjeta débito', 'value' => $gwMap['debit_card'] ?? 'dp_debit_national'],
+                                'credit_card' => ['name' => 'gw_map_credit', 'label' => 'Tarjeta crédito', 'value' => $gwMap['credit_card'] ?? 'dp_credit_national'],
+                                'payment_link' => ['name' => 'gw_map_link', 'label' => 'Link de pago', 'value' => $gwMap['payment_link'] ?? 'ol_credit_national'],
+                            ];
+                            foreach ($mapSelects as $sel):
+                            ?>
+                            <div class="form-group" style="margin:0;">
+                                <label><?php echo htmlspecialchars($sel['label']); ?></label>
+                                <select class="form-control" name="<?php echo htmlspecialchars($sel['name']); ?>">
+                                    <?php foreach ($gwProfiles as $pk => $pv): ?>
+                                    <option value="<?php echo htmlspecialchars($pk); ?>" <?php echo ($sel['value'] === $pk) ? 'selected' : ''; ?>>
+                                        <?php echo htmlspecialchars($pv['label']); ?>
+                                    </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <?php endforeach; ?>
+                        </div>
+                        <small class="gw-rates__example" id="gwFeeExample"></small>
+                    </div>
+                    <div class="gw-rates__tabs" role="tablist">
+                        <?php $gi = 0; foreach ($gwGroups as $gKey => $gMeta): ?>
+                        <button type="button" class="gw-rates__tab<?php echo $gi === 0 ? ' is-active' : ''; ?>" data-gw-tab="<?php echo htmlspecialchars($gKey); ?>" role="tab">
+                            <?php echo htmlspecialchars($gMeta['title']); ?>
+                        </button>
+                        <?php $gi++; endforeach; ?>
+                    </div>
+                    <?php $gi = 0; foreach ($gwGroups as $gKey => $gMeta): ?>
+                    <div class="gw-rates__panel<?php echo $gi === 0 ? ' is-active' : ''; ?>" data-gw-panel="<?php echo htmlspecialchars($gKey); ?>" role="tabpanel">
+                        <p class="gw-rates__panel-hint"><?php echo htmlspecialchars($gMeta['hint']); ?></p>
+                        <div class="gw-rates__grid">
+                            <?php foreach ($gwProfiles as $pk => $pv):
+                                if (($pv['group'] ?? '') !== $gKey) {
+                                    continue;
+                                }
+                                $icon = $pv['icon'] ?? 'terminal';
+                                $rateVal = (float)($pv['rate'] ?? 0);
+                                $fixedVal = (float)($pv['fixed'] ?? 0);
+                                $withhold = !empty($pv['withholdings']);
+                            ?>
+                            <div class="gw-rate-card" data-profile="<?php echo htmlspecialchars($pk); ?>">
+                                <div class="gw-rate-card__top">
+                                    <span class="gw-rate-card__icon gw-rate-card__icon--<?php echo htmlspecialchars($icon); ?>" aria-hidden="true">
+                                        <?php if ($icon === 'link'): ?>
+                                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                                        <?php elseif ($icon === 'qr'): ?>
+                                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v6M14 20h3"/></svg>
+                                        <?php elseif ($icon === 'wallet'): ?>
+                                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M2 10h20"/><circle cx="17" cy="15" r="1.5" fill="currentColor" stroke="none"/></svg>
+                                        <?php else: ?>
+                                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                                        <?php endif; ?>
+                                    </span>
+                                    <div class="gw-rate-card__title"><?php echo htmlspecialchars($pv['label']); ?></div>
+                                </div>
+                                <div class="gw-rate-card__fields">
+                                    <div class="form-group" style="margin:0;">
+                                        <label>%</label>
+                                        <input class="form-control gw-rate-input" type="number" step="0.001" min="0" max="30"
+                                               name="gw_rate[<?php echo htmlspecialchars($pk); ?>]"
+                                               value="<?php echo htmlspecialchars(rtrim(rtrim(number_format($rateVal, 3, '.', ''), '0'), '.') ?: '0'); ?>">
+                                    </div>
+                                    <div class="form-group" style="margin:0;">
+                                        <label>Fijo ($)</label>
+                                        <input class="form-control money-input gw-fixed-input" type="text" inputmode="decimal" data-money="1" autocomplete="off"
+                                               name="gw_fixed[<?php echo htmlspecialchars($pk); ?>]"
+                                               placeholder="0"
+                                               value="<?php echo htmlspecialchars($fmtGwFixed($fixedVal)); ?>">
+                                    </div>
+                                </div>
+                                <label class="gw-rate-card__withhold">
+                                    <input type="checkbox" name="gw_withhold[<?php echo htmlspecialchars($pk); ?>]" value="1" <?php echo $withhold ? 'checked' : ''; ?>>
+                                    <?php echo $withhold ? 'Más retenciones' : 'Sin retenciones'; ?>
+                                </label>
+                                <div class="gw-rate-card__preview" data-gw-preview></div>
+                            </div>
+                            <?php endforeach; ?>
                         </div>
                     </div>
-                    <div class="gateway-dataphone-box__subs">
-                        <div class="gateway-dataphone-box__sub">
-                            <span class="gateway-dataphone-box__sub-title">↳ Tarjeta débito</span>
-                            <div class="form-group" style="margin:0;"><label>% comisión débito</label><input class="form-control" type="number" step="0.01" min="0" max="30" name="debit_card_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['debit_card_rate'] ?? 1.5)); ?>"></div>
-                        </div>
-                        <div class="gateway-dataphone-box__sub">
-                            <span class="gateway-dataphone-box__sub-title">↳ Tarjeta crédito</span>
-                            <div class="form-group" style="margin:0;"><label>% comisión crédito</label><input class="form-control" type="number" step="0.01" min="0" max="30" name="credit_card_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['credit_card_rate'] ?? 2.8)); ?>"></div>
-                        </div>
-                    </div>
-                    <small class="gateway-dataphone-box__example" id="dataphoneFeeExample"></small>
-                </div>
-                <div class="form-grid" style="margin-top:12px;">
-                    <div class="form-group"><label>% Link de pago</label><input class="form-control" type="number" step="0.01" min="0" max="30" name="payment_link_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['payment_link_rate'] ?? 2.5)); ?>"></div>
+                    <?php $gi++; endforeach; ?>
+                    <input type="hidden" name="dataphone_fixed_fee" value="<?php echo htmlspecialchars((string)($commissionCfg['dataphone_fixed_fee'] ?? 0)); ?>">
+                    <input type="hidden" name="debit_card_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['debit_card_rate'] ?? 1.5)); ?>">
+                    <input type="hidden" name="credit_card_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['credit_card_rate'] ?? 2.8)); ?>">
+                    <input type="hidden" name="payment_link_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['payment_link_rate'] ?? 2.5)); ?>">
                 </div>
                 <div class="gateway-dataphone-box gateway-tax-box" style="margin-top:12px;">
                     <div class="gateway-dataphone-box__head">
                         <strong>IVA y retenciones del adquirente</strong>
-                        <small>Lo que el banco / pasarela descuenta además de la comisión en cada pago con datáfono o link de pago. Deje en 0 lo que no le apliquen; valide las tarifas con su contador.</small>
+                        <small>Se aplican solo a los tipos marcados «Más retenciones». Deje en 0 lo que no le aplique; valide con su contador.</small>
                     </div>
                     <div class="form-grid">
                         <div class="form-group">
@@ -1538,9 +1626,8 @@ foreach ($accounts as $account) {
                 <input type="hidden" name="credit_over_60_rate" value="<?php echo htmlspecialchars((string)($commissionCfg['credit_over_60_rate'] ?? 0)); ?>">
                 <script>
                 (function () {
-                    var box = document.querySelector('.gateway-dataphone-box');
-                    var out = document.getElementById('dataphoneFeeExample');
-                    if (!box || !out) return;
+                    var panel = document.getElementById('gwRatesPanel');
+                    if (!panel) return;
                     function num(v) {
                         if (window.SeriMoney && typeof SeriMoney.parse === 'function') return SeriMoney.parse(v) || 0;
                         return parseFloat(String(v || '').replace(/\./g, '').replace(',', '.')) || 0;
@@ -1551,19 +1638,104 @@ foreach ($accounts as $account) {
                             ? SeriMoney.format(r)
                             : r.toLocaleString('es-CO', { maximumFractionDigits: 2 }));
                     }
-                    function pct(n) { return String(Math.round(n * 100) / 100).replace('.', ','); }
-                    function refresh() {
-                        var fixed = num(box.querySelector('[name="dataphone_fixed_fee"]').value);
-                        var deb = parseFloat(box.querySelector('[name="debit_card_rate"]').value) || 0;
-                        var cre = parseFloat(box.querySelector('[name="credit_card_rate"]').value) || 0;
-                        var base = 100000;
-                        out.innerHTML = 'Ejemplo pago de ' + money(base) + ': '
-                            + '<strong>débito</strong> ' + money(fixed) + ' + ' + pct(deb) + '% = <strong>' + money(fixed + base * deb / 100) + '</strong> · '
-                            + '<strong>crédito</strong> ' + money(fixed) + ' + ' + pct(cre) + '% = <strong>' + money(fixed + base * cre / 100) + '</strong>';
+                    function pct(n) {
+                        return String(Math.round(n * 1000) / 1000).replace('.', ',');
                     }
-                    box.addEventListener('input', refresh);
-                    box.addEventListener('change', refresh);
-                    refresh();
+                    function fmtFixedInput(n) {
+                        if (!n) return '';
+                        if (window.SeriMoney && typeof SeriMoney.format === 'function') return SeriMoney.format(n);
+                        return String(Math.round(n));
+                    }
+                    function profileValues(key) {
+                        var card = panel.querySelector('.gw-rate-card[data-profile="' + key + '"]');
+                        if (!card) return { rate: 0, fixed: 0 };
+                        return {
+                            rate: parseFloat(card.querySelector('.gw-rate-input').value) || 0,
+                            fixed: num(card.querySelector('.gw-fixed-input').value)
+                        };
+                    }
+                    function syncLegacy() {
+                        var debKey = (panel.querySelector('[name="gw_map_debit"]') || {}).value || 'dp_debit_national';
+                        var creKey = (panel.querySelector('[name="gw_map_credit"]') || {}).value || 'dp_credit_national';
+                        var linkKey = (panel.querySelector('[name="gw_map_link"]') || {}).value || 'ol_credit_national';
+                        var deb = profileValues(debKey);
+                        var cre = profileValues(creKey);
+                        var link = profileValues(linkKey);
+                        var set = function (name, val) {
+                            var el = panel.querySelector('[name="' + name + '"]');
+                            if (el) el.value = val;
+                        };
+                        set('debit_card_rate', deb.rate);
+                        set('credit_card_rate', cre.rate);
+                        set('payment_link_rate', link.rate);
+                        set('dataphone_fixed_fee', deb.fixed);
+                    }
+                    function refreshPreviews() {
+                        var base = 100000;
+                        panel.querySelectorAll('.gw-rate-card').forEach(function (card) {
+                            var rate = parseFloat(card.querySelector('.gw-rate-input').value) || 0;
+                            var fixed = num(card.querySelector('.gw-fixed-input').value);
+                            var out = card.querySelector('[data-gw-preview]');
+                            if (!out) return;
+                            var total = fixed + base * rate / 100;
+                            out.textContent = 'Ej. ' + money(base) + ' → ' + money(total);
+                            var chk = card.querySelector('.gw-rate-card__withhold input');
+                            var lbl = card.querySelector('.gw-rate-card__withhold');
+                            if (chk && lbl) {
+                                var textNode = null;
+                                lbl.childNodes.forEach(function (n) {
+                                    if (n.nodeType === 3 && n.textContent.trim()) textNode = n;
+                                });
+                                var txt = chk.checked ? ' Más retenciones' : ' Sin retenciones';
+                                if (textNode) textNode.textContent = txt;
+                                else lbl.appendChild(document.createTextNode(txt));
+                            }
+                        });
+                        var example = document.getElementById('gwFeeExample');
+                        if (example) {
+                            var deb = profileValues((panel.querySelector('[name="gw_map_debit"]') || {}).value);
+                            var cre = profileValues((panel.querySelector('[name="gw_map_credit"]') || {}).value);
+                            var link = profileValues((panel.querySelector('[name="gw_map_link"]') || {}).value);
+                            example.innerHTML = 'Ejemplo pago de ' + money(base) + ': '
+                                + '<strong>débito</strong> ' + pct(deb.rate) + '% + ' + money(deb.fixed) + ' = <strong>' + money(deb.fixed + base * deb.rate / 100) + '</strong> · '
+                                + '<strong>crédito</strong> ' + pct(cre.rate) + '% + ' + money(cre.fixed) + ' = <strong>' + money(cre.fixed + base * cre.rate / 100) + '</strong> · '
+                                + '<strong>link</strong> ' + pct(link.rate) + '% + ' + money(link.fixed) + ' = <strong>' + money(link.fixed + base * link.rate / 100) + '</strong>';
+                        }
+                        syncLegacy();
+                    }
+                    panel.querySelectorAll('.gw-rates__tab').forEach(function (tab) {
+                        tab.addEventListener('click', function () {
+                            var key = tab.getAttribute('data-gw-tab');
+                            panel.querySelectorAll('.gw-rates__tab').forEach(function (t) { t.classList.toggle('is-active', t === tab); });
+                            panel.querySelectorAll('.gw-rates__panel').forEach(function (p) {
+                                p.classList.toggle('is-active', p.getAttribute('data-gw-panel') === key);
+                            });
+                        });
+                    });
+                    var boldBtn = document.getElementById('gwApplyBoldBtn');
+                    if (boldBtn) {
+                        boldBtn.addEventListener('click', function () {
+                            var raw = panel.getAttribute('data-bold-defaults') || '{}';
+                            var defaults = {};
+                            try { defaults = JSON.parse(raw); } catch (e) { defaults = {}; }
+                            if (!confirm('¿Cargar las tarifas Bold de referencia en todos los tipos? Deberá guardar para aplicarlas.')) return;
+                            Object.keys(defaults).forEach(function (key) {
+                                var card = panel.querySelector('.gw-rate-card[data-profile="' + key + '"]');
+                                if (!card) return;
+                                var d = defaults[key] || {};
+                                var rateEl = card.querySelector('.gw-rate-input');
+                                var fixedEl = card.querySelector('.gw-fixed-input');
+                                var chk = card.querySelector('.gw-rate-card__withhold input');
+                                if (rateEl) rateEl.value = d.rate != null ? d.rate : 0;
+                                if (fixedEl) fixedEl.value = fmtFixedInput(parseFloat(d.fixed) || 0);
+                                if (chk) chk.checked = !!d.withholdings;
+                            });
+                            refreshPreviews();
+                        });
+                    }
+                    panel.addEventListener('input', refreshPreviews);
+                    panel.addEventListener('change', refreshPreviews);
+                    refreshPreviews();
                 })();
                 function addCreditSurchargeTier() {
                     var wrap = document.getElementById('creditSurchargeTiers');

@@ -2010,13 +2010,20 @@ class PdfService
             $pv = (float)$profit['profit'];
             $pColor = $pv < 0 ? '#B91C1C' : '#0D7C4A';
             $noCost = (int)($profit['items_without_cost'] ?? 0);
+            $gwLine = (float)($profit['gateway_commission'] ?? 0) > 0.009
+                ? '<tr><td>− Comisiones pasarela</td><td style="text-align:right;">' . $fmt($profit['gateway_commission']) . '</td></tr>'
+                : '';
+            $delCoLine = (float)($profit['delivery_company'] ?? 0) > 0.009
+                ? '<tr><td>− Domicilio empresa</td><td style="text-align:right;">' . $fmt($profit['delivery_company']) . '</td></tr>'
+                : '';
             $profitHtml = '
             <h3 style="margin:22px 0 8px;font-size:13px;color:#0D7C4A;">Utilidad del periodo</h3>
             <table width="100%" cellpadding="7" cellspacing="0" style="border-collapse:collapse;font-size:11px;">
-                <tr><td>Ventas netas (sin domicilio)</td><td style="text-align:right;">' . $fmt($profit['revenue']) . '</td></tr>
+                <tr><td>Ventas netas (sin domicilio cliente)</td><td style="text-align:right;">' . $fmt($profit['revenue']) . '</td></tr>
                 <tr><td>− Costo de ventas</td><td style="text-align:right;">' . $fmt($profit['cost']) . '</td></tr>
+                ' . $gwLine . $delCoLine . '
                 <tr style="border-top:2px solid ' . $pColor . ';font-weight:700;color:' . $pColor . ';">
-                    <td>Utilidad bruta</td>
+                    <td>Utilidad</td>
                     <td style="text-align:right;">' . $fmt($pv) . ' (' . number_format((float)$profit['margin_pct'], 1, ',', '.') . '% margen sobre venta)</td>
                 </tr>
             </table>'

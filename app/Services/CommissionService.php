@@ -28,6 +28,8 @@ class CommissionService
     private static array $columnCache = [];
 
     private ?array $configCache = null;
+    private ?array $profilesCache = null;
+    private ?array $methodMapCache = null;
 
     public function __construct(private \PDO $db)
     {
@@ -196,6 +198,8 @@ class CommissionService
             'payment_link_rate' => (float)$this->setting('payment_link_commission_rate', '2.5'),
             'debit_card_rate' => (float)$this->setting('debit_card_commission_rate', '1.5'),
             'credit_card_rate' => (float)$this->setting('credit_card_commission_rate', '2.8'),
+            'gateway_profiles' => $this->gatewayProfiles(),
+            'gateway_method_map' => $this->gatewayMethodMap(),
             'credit_over_60_rate' => (float)$this->setting('credit_over_60_surcharge_rate', '0'),
             'credit_over_60_days' => (int)$this->setting('credit_over_60_surcharge_days', '60'),
             'credit_surcharge_tiers' => $this->creditSurchargeTiers(),
@@ -215,6 +219,198 @@ class CommissionService
             'withholding_iva_account' => $this->setting('gateway_withholding_iva_account', '135517'),
             'withholding_ica_account' => $this->setting('gateway_withholding_ica_account', '135518'),
         ];
+    }
+
+    /**
+     * Catálogo de perfiles Bold-like (datáfono / online / wallets).
+     * rate/fixed son valores de referencia; se pueden editar en Contabilidad.
+     *
+     * @return array<string,array{label:string,group:string,rate:float,fixed:float,withholdings:bool,icon:string}>
+     */
+    public static function gatewayProfileCatalog(): array
+    {
+        return [
+            // Datáfono
+            'dp_debit_intl' => ['label' => 'Datáfono · Débito internacional', 'group' => 'dataphone', 'rate' => 3.69, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_debit_national' => ['label' => 'Datáfono · Débito nacional', 'group' => 'dataphone', 'rate' => 2.69, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_credit_intl' => ['label' => 'Datáfono · Crédito internacional', 'group' => 'dataphone', 'rate' => 2.69, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_other_intl' => ['label' => 'Datáfono · Otras tarjetas internacionales', 'group' => 'dataphone', 'rate' => 3.99, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_credit_national' => ['label' => 'Datáfono · Crédito nacional', 'group' => 'dataphone', 'rate' => 2.69, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_other_national' => ['label' => 'Datáfono · Otras tarjetas nacionales', 'group' => 'dataphone', 'rate' => 2.99, 'fixed' => 300, 'withholdings' => true, 'icon' => 'terminal'],
+            'dp_nequi_push' => ['label' => 'Nequi Push', 'group' => 'wallet', 'rate' => 1.5, 'fixed' => 0, 'withholdings' => false, 'icon' => 'wallet'],
+            'dp_qr_pro' => ['label' => 'QR Pro en datáfono', 'group' => 'wallet', 'rate' => 1.495, 'fixed' => 0, 'withholdings' => false, 'icon' => 'qr'],
+            'dp_vanti' => ['label' => 'Vanti Listo', 'group' => 'wallet', 'rate' => 2.99, 'fixed' => 300, 'withholdings' => false, 'icon' => 'wallet'],
+            'dp_qr_app' => ['label' => 'QR Pro en app', 'group' => 'wallet', 'rate' => 1.5, 'fixed' => 0, 'withholdings' => false, 'icon' => 'qr'],
+            'dp_sonoqr' => ['label' => 'SonoQR datáfono', 'group' => 'wallet', 'rate' => 1.5, 'fixed' => 0, 'withholdings' => false, 'icon' => 'qr'],
+            // Pagos en línea / link
+            'ol_debit_intl' => ['label' => 'Link · Débito internacional', 'group' => 'online', 'rate' => 3.99, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_debit_national' => ['label' => 'Link · Débito nacional', 'group' => 'online', 'rate' => 2.99, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_credit_intl' => ['label' => 'Link · Crédito internacional', 'group' => 'online', 'rate' => 3.99, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_other_intl' => ['label' => 'Link · Otras tarjetas internacionales', 'group' => 'online', 'rate' => 4.29, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_credit_national' => ['label' => 'Link · Crédito nacional', 'group' => 'online', 'rate' => 2.99, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_other_national' => ['label' => 'Link · Otras tarjetas nacionales', 'group' => 'online', 'rate' => 3.29, 'fixed' => 900, 'withholdings' => true, 'icon' => 'link'],
+            'ol_pse' => ['label' => 'Link · PSE', 'group' => 'online', 'rate' => 2.89, 'fixed' => 900, 'withholdings' => false, 'icon' => 'link'],
+            'ol_nequi' => ['label' => 'Link · Nequi', 'group' => 'online', 'rate' => 2.89, 'fixed' => 900, 'withholdings' => false, 'icon' => 'wallet'],
+            'ol_bancolombia' => ['label' => 'Link · Botón Bancolombia', 'group' => 'online', 'rate' => 2.89, 'fixed' => 900, 'withholdings' => false, 'icon' => 'link'],
+            'ol_qr' => ['label' => 'Link · QR Online', 'group' => 'online', 'rate' => 2.89, 'fixed' => 0, 'withholdings' => false, 'icon' => 'qr'],
+        ];
+    }
+
+    /**
+     * Perfiles guardados + metadatos del catálogo.
+     *
+     * @return array<string,array{label:string,group:string,rate:float,fixed:float,withholdings:bool,icon:string}>
+     */
+    public function gatewayProfiles(): array
+    {
+        if ($this->profilesCache !== null) {
+            return $this->profilesCache;
+        }
+        $catalog = self::gatewayProfileCatalog();
+        $saved = [];
+        $raw = trim($this->setting('gateway_commission_profiles', ''));
+        if ($raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $saved = $decoded;
+            }
+        }
+
+        // Si aún no hay JSON guardado, heredar tasas legacy solo en los perfiles
+        // que el ERP usa por defecto (débito/crédito/link); el resto queda en referencia Bold.
+        $legacyKeys = $raw === '' ? [
+            'dp_debit_national' => true,
+            'dp_credit_national' => true,
+            'ol_credit_national' => true,
+        ] : [];
+
+        $out = [];
+        foreach ($catalog as $key => $meta) {
+            $row = is_array($saved[$key] ?? null) ? $saved[$key] : [];
+            if ($row === [] && isset($legacyKeys[$key])) {
+                $row = $this->legacySeedForProfile($key, $meta);
+            }
+            $out[$key] = [
+                'label' => $meta['label'],
+                'group' => $meta['group'],
+                'icon' => $meta['icon'],
+                'rate' => round(max(0, min(30, (float)($row['rate'] ?? $meta['rate']))), 4),
+                'fixed' => round(max(0, min(1000000, (float)($row['fixed'] ?? $meta['fixed']))), 2),
+                'withholdings' => array_key_exists('withholdings', $row)
+                    ? !empty($row['withholdings'])
+                    : !empty($meta['withholdings']),
+            ];
+        }
+        return $this->profilesCache = $out;
+    }
+
+    /** @return array{debit_card:string,credit_card:string,payment_link:string} */
+    public function gatewayMethodMap(): array
+    {
+        if ($this->methodMapCache !== null) {
+            return $this->methodMapCache;
+        }
+        $defaults = [
+            'debit_card' => 'dp_debit_national',
+            'credit_card' => 'dp_credit_national',
+            'payment_link' => 'ol_credit_national',
+        ];
+        $raw = trim($this->setting('gateway_method_profile_map', ''));
+        if ($raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                foreach ($defaults as $method => $fallback) {
+                    $key = (string)($decoded[$method] ?? '');
+                    if ($key !== '' && isset(self::gatewayProfileCatalog()[$key])) {
+                        $defaults[$method] = $key;
+                    }
+                }
+            }
+        }
+        return $this->methodMapCache = $defaults;
+    }
+
+    /**
+     * @param array{label:string,group:string,rate:float,fixed:float,withholdings:bool,icon:string} $meta
+     * @return array{rate:float,fixed:float,withholdings:bool}
+     */
+    private function legacySeedForProfile(string $key, array $meta): array
+    {
+        $debit = (float)$this->setting('debit_card_commission_rate', '1.5');
+        $credit = (float)$this->setting('credit_card_commission_rate', '2.8');
+        $link = (float)$this->setting('payment_link_commission_rate', '2.5');
+        $dpFixed = (float)$this->setting('dataphone_fixed_fee', '0');
+
+        return match ($key) {
+            'dp_debit_national', 'dp_debit_intl' => [
+                'rate' => $debit > 0 ? $debit : $meta['rate'],
+                'fixed' => $dpFixed > 0 ? $dpFixed : $meta['fixed'],
+                'withholdings' => $meta['withholdings'],
+            ],
+            'dp_credit_national', 'dp_credit_intl', 'dp_other_national', 'dp_other_intl' => [
+                'rate' => $credit > 0 ? $credit : $meta['rate'],
+                'fixed' => $dpFixed > 0 ? $dpFixed : $meta['fixed'],
+                'withholdings' => $meta['withholdings'],
+            ],
+            'ol_credit_national', 'ol_debit_national', 'ol_other_national',
+            'ol_credit_intl', 'ol_debit_intl', 'ol_other_intl',
+            'ol_pse', 'ol_nequi', 'ol_bancolombia', 'ol_qr' => [
+                'rate' => $link > 0 ? $link : $meta['rate'],
+                'fixed' => $meta['fixed'],
+                'withholdings' => $meta['withholdings'],
+            ],
+            default => [
+                'rate' => $meta['rate'],
+                'fixed' => $meta['fixed'],
+                'withholdings' => $meta['withholdings'],
+            ],
+        };
+    }
+
+    /** @return array{label:string,group:string,rate:float,fixed:float,withholdings:bool,icon:string}|null */
+    public function profileForMethod(string $method, ?string $cardOrigin = null): ?array
+    {
+        $method = strtolower(trim($method));
+        if ($method === 'dataphone') {
+            $method = 'debit_card';
+        }
+        if ($method === 'card') {
+            $method = 'credit_card';
+        }
+        $map = $this->gatewayMethodMap();
+        $key = $map[$method] ?? null;
+        if ($key === null) {
+            return null;
+        }
+        $key = $this->profileKeyForOrigin($key, $cardOrigin);
+        $profiles = $this->gatewayProfiles();
+        return $profiles[$key] ?? null;
+    }
+
+    /**
+     * Nacional (default) usa el perfil mapeado; Internacional cambia *_national → *_intl
+     * si existe en el catálogo (p. ej. dp_debit_national → dp_debit_intl).
+     */
+    public function profileKeyForOrigin(string $key, ?string $cardOrigin): string
+    {
+        $origin = SalePaymentService::normalizeCardOrigin($cardOrigin);
+        $catalog = self::gatewayProfileCatalog();
+        if ($origin === 'international') {
+            if (str_ends_with($key, '_national')) {
+                $intl = substr($key, 0, -strlen('_national')) . '_intl';
+                if (isset($catalog[$intl])) {
+                    return $intl;
+                }
+            }
+            return $key;
+        }
+        if ($origin === 'national' && str_ends_with($key, '_intl')) {
+            $nat = substr($key, 0, -strlen('_intl')) . '_national';
+            if (isset($catalog[$nat])) {
+                return $nat;
+            }
+        }
+        return $key;
     }
 
     /**
@@ -421,6 +617,17 @@ class CommissionService
             'credit_over_60_surcharge_days' => (string)max(1, min(365, (int)($input['credit_over_60_days'] ?? 60))),
         ];
 
+        $profilesPayload = $this->normalizeGatewayProfilesInput($input);
+        if ($profilesPayload !== null) {
+            $map['gateway_commission_profiles'] = json_encode($profilesPayload['profiles'], JSON_UNESCAPED_UNICODE);
+            $map['gateway_method_profile_map'] = json_encode($profilesPayload['map'], JSON_UNESCAPED_UNICODE);
+            // Mantener campos legacy alineados con el perfil activo de cada medio ERP.
+            $map['debit_card_commission_rate'] = (string)$profilesPayload['legacy']['debit_card_rate'];
+            $map['credit_card_commission_rate'] = (string)$profilesPayload['legacy']['credit_card_rate'];
+            $map['payment_link_commission_rate'] = (string)$profilesPayload['legacy']['payment_link_rate'];
+            $map['dataphone_fixed_fee'] = (string)$profilesPayload['legacy']['dataphone_fixed_fee'];
+        }
+
         $taxFields = [
             'gateway_vat_rate' => 100.0,
             'gateway_withholding_renta_rate' => 100.0,
@@ -495,6 +702,80 @@ class CommissionService
             $stmt->execute([$k, $v]);
         }
         $this->configCache = null;
+        $this->profilesCache = null;
+        $this->methodMapCache = null;
+    }
+
+    /**
+     * @return array{
+     *   profiles:array<string,array{rate:float,fixed:float,withholdings:bool}>,
+     *   map:array{debit_card:string,credit_card:string,payment_link:string},
+     *   legacy:array{debit_card_rate:float,credit_card_rate:float,payment_link_rate:float,dataphone_fixed_fee:float}
+     * }|null
+     */
+    private function normalizeGatewayProfilesInput(array $input): ?array
+    {
+        $catalog = self::gatewayProfileCatalog();
+        $hasProfileFields = isset($input['gw_rate']) || isset($input['gw_fixed'])
+            || isset($input['gw_map_debit']) || isset($input['gw_map_credit']) || isset($input['gw_map_link'])
+            || !empty($input['apply_bold_defaults']);
+        if (!$hasProfileFields) {
+            return null;
+        }
+
+        $applyBold = !empty($input['apply_bold_defaults']);
+        $ratesIn = is_array($input['gw_rate'] ?? null) ? $input['gw_rate'] : [];
+        $fixedIn = is_array($input['gw_fixed'] ?? null) ? $input['gw_fixed'] : [];
+        $withholdIn = is_array($input['gw_withhold'] ?? null) ? $input['gw_withhold'] : [];
+
+        $profiles = [];
+        foreach ($catalog as $key => $meta) {
+            if ($applyBold) {
+                $rate = (float)$meta['rate'];
+                $fixed = (float)$meta['fixed'];
+                $withhold = !empty($meta['withholdings']);
+            } else {
+                $rateRaw = $ratesIn[$key] ?? $meta['rate'];
+                $fixedRaw = $fixedIn[$key] ?? $meta['fixed'];
+                $rate = (float)str_replace(',', '.', (string)$rateRaw);
+                $fixed = \SoftNova\Core\parse_money($fixedRaw);
+                // Checkbox: si no viene en el POST, está desmarcado.
+                $withhold = !empty($withholdIn[$key]);
+            }
+            $profiles[$key] = [
+                'rate' => round(max(0, min(30, $rate)), 4),
+                'fixed' => round(max(0, min(1000000, $fixed)), 2),
+                'withholdings' => $withhold,
+            ];
+        }
+
+        $map = [
+            'debit_card' => (string)($input['gw_map_debit'] ?? 'dp_debit_national'),
+            'credit_card' => (string)($input['gw_map_credit'] ?? 'dp_credit_national'),
+            'payment_link' => (string)($input['gw_map_link'] ?? 'ol_credit_national'),
+        ];
+        foreach ($map as $method => $key) {
+            if (!isset($catalog[$key])) {
+                $map[$method] = match ($method) {
+                    'debit_card' => 'dp_debit_national',
+                    'credit_card' => 'dp_credit_national',
+                    default => 'ol_credit_national',
+                };
+            }
+        }
+
+        $legacy = [
+            'debit_card_rate' => $profiles[$map['debit_card']]['rate'],
+            'credit_card_rate' => $profiles[$map['credit_card']]['rate'],
+            'payment_link_rate' => $profiles[$map['payment_link']]['rate'],
+            'dataphone_fixed_fee' => $profiles[$map['debit_card']]['fixed'],
+        ];
+
+        return [
+            'profiles' => $profiles,
+            'map' => $map,
+            'legacy' => $legacy,
+        ];
     }
 
     public function saveUserRate(int $userId, float $rate, bool $enabled = true): void
@@ -542,8 +823,12 @@ class CommissionService
         return in_array(strtolower($method), ['debit_card', 'credit_card', 'card', 'dataphone'], true);
     }
 
-    public function gatewayRate(string $method): float
+    public function gatewayRate(string $method, ?string $cardOrigin = null): float
     {
+        $profile = $this->profileForMethod($method, $cardOrigin);
+        if ($profile !== null) {
+            return (float)$profile['rate'];
+        }
         $cfg = $this->config();
         return match (strtolower($method)) {
             'payment_link' => $cfg['payment_link_rate'],
@@ -553,18 +838,22 @@ class CommissionService
         };
     }
 
-    public function gatewayFixedFee(string $method): float
+    public function gatewayFixedFee(string $method, ?string $cardOrigin = null): float
     {
+        $profile = $this->profileForMethod($method, $cardOrigin);
+        if ($profile !== null) {
+            return (float)$profile['fixed'];
+        }
         return self::isDataphoneMethod($method) ? (float)$this->config()['dataphone_fixed_fee'] : 0.0;
     }
 
     /**
      * @return array{rate:float,fixed:float,percent_amount:float,amount:float}
      */
-    public function gatewayCommission(string $method, float $base): array
+    public function gatewayCommission(string $method, float $base, ?string $cardOrigin = null): array
     {
-        $rate = $this->gatewayRate($method);
-        $fixed = $base > 0 ? $this->gatewayFixedFee($method) : 0.0;
+        $rate = $this->gatewayRate($method, $cardOrigin);
+        $fixed = $base > 0 ? $this->gatewayFixedFee($method, $cardOrigin) : 0.0;
         $pct = $base > 0 ? round($base * $rate / 100, 2) : 0.0;
         return [
             'rate' => $rate,
@@ -580,9 +869,9 @@ class CommissionService
      * @param float $taxRatio Proporción de IVA dentro del pago (impuesto / total de la venta).
      * @return array{rate:float,fixed:float,percent_amount:float,amount:float,vat:float,ret_renta:float,ret_iva:float,ret_ica:float,withholdings:float}
      */
-    public function gatewayBreakdown(string $method, float $base, float $taxRatio = 0.0): array
+    public function gatewayBreakdown(string $method, float $base, float $taxRatio = 0.0, ?string $cardOrigin = null): array
     {
-        $calc = $this->gatewayCommission($method, $base) + [
+        $calc = $this->gatewayCommission($method, $base, $cardOrigin) + [
             'vat' => 0.0, 'ret_renta' => 0.0, 'ret_iva' => 0.0, 'ret_ica' => 0.0, 'withholdings' => 0.0,
         ];
         if ($calc['amount'] <= 0) {
@@ -593,11 +882,324 @@ class CommissionService
         $vatPart = $base * $taxRatio;
         $netBase = $base - $vatPart;
         $calc['vat'] = round($calc['amount'] * $cfg['gateway_vat_rate'] / 100, 2);
-        $calc['ret_renta'] = round($netBase * $cfg['withholding_renta_rate'] / 100, 2);
-        $calc['ret_iva'] = round($vatPart * $cfg['withholding_iva_rate'] / 100, 2);
-        $calc['ret_ica'] = round($netBase * $cfg['withholding_ica_rate'] / 1000, 2);
-        $calc['withholdings'] = round($calc['ret_renta'] + $calc['ret_iva'] + $calc['ret_ica'], 2);
+
+        $profile = $this->profileForMethod($method, $cardOrigin);
+        $applyWithholdings = $profile === null || !empty($profile['withholdings']);
+        if ($applyWithholdings) {
+            $calc['ret_renta'] = round($netBase * $cfg['withholding_renta_rate'] / 100, 2);
+            $calc['ret_iva'] = round($vatPart * $cfg['withholding_iva_rate'] / 100, 2);
+            $calc['ret_ica'] = round($netBase * $cfg['withholding_ica_rate'] / 1000, 2);
+            $calc['withholdings'] = round($calc['ret_renta'] + $calc['ret_iva'] + $calc['ret_ica'], 2);
+        }
         return $calc;
+    }
+
+    /**
+     * Gasto de pasarela que impacta utilidad: comisión (+ IVA si no es descontable).
+     * Las retenciones del adquirente no son gasto (son anticipo de impuestos).
+     */
+    public function gatewayExpenseAmount(float $commission, float $vat = 0.0): float
+    {
+        $commission = round(max(0, $commission), 2);
+        $vat = round(max(0, $vat), 2);
+        if ($commission <= 0) {
+            return 0.0;
+        }
+        return $this->config()['gateway_vat_deductible']
+            ? $commission
+            : round($commission + $vat, 2);
+    }
+
+    /**
+     * Costo de comisiones datáfono/link para utilidad de una venta.
+     * Siempre usa la configuración actual de Contabilidad (perfiles Bold),
+     * no las filas históricas de sales_commissions (pueden estar desfasadas).
+     *
+     * @return array{
+     *   commission:float,vat:float,expense:float,
+     *   by_method:array<string,float>,
+     *   lines:list<array{method:string,label:string,base:float,rate:float,fixed:float,commission:float,vat:float,expense:float,detail:string}>
+     * }
+     */
+    public function saleGatewayExpense(int $saleId, ?array $sale = null): array
+    {
+        $empty = [
+            'commission' => 0.0,
+            'vat' => 0.0,
+            'expense' => 0.0,
+            'by_method' => [],
+            'lines' => [],
+        ];
+        if ($saleId <= 0) {
+            return $empty;
+        }
+        if ($sale === null) {
+            $sale = $this->query(
+                'SELECT id, total, tax, status, payment_method, delivery_fee FROM sales WHERE id = ?',
+                [$saleId]
+            )->fetch() ?: null;
+        }
+        if (!$sale || ($sale['status'] ?? '') === 'cancelled') {
+            return $empty;
+        }
+
+        $payments = $this->activePaymentsForSale($saleId);
+        // Ventas antiguas sin filas en sale_payments: estimar con el medio de la cabecera.
+        if ($payments === []) {
+            $headerMethod = strtolower((string)($sale['payment_method'] ?? ''));
+            if (in_array($headerMethod, self::GATEWAY_METHODS, true)) {
+                $base = round(max(0, (float)($sale['total'] ?? 0) - (float)($sale['delivery_fee'] ?? 0)), 2);
+                if ($base <= 0) {
+                    $base = round((float)($sale['total'] ?? 0), 2);
+                }
+                if ($base > 0) {
+                    $payments = [['id' => 0, 'amount' => $base, 'payment_method' => $headerMethod]];
+                }
+            }
+        }
+        if ($payments === []) {
+            return $empty;
+        }
+
+        $taxRatio = self::saleTaxRatio($sale);
+        $commission = 0.0;
+        $vat = 0.0;
+        $expense = 0.0;
+        $byMethod = [];
+        /** @var array<string,array{method:string,label:string,base:float,rate:float,fixed:float,fixed_unit:float,payments:int,commission:float,vat:float,expense:float,detail:string}> */
+        $grouped = [];
+
+        foreach ($payments as $pay) {
+            $method = strtolower((string)($pay['payment_method'] ?? ''));
+            if (!in_array($method, self::GATEWAY_METHODS, true)) {
+                continue;
+            }
+            $base = round((float)$pay['amount'], 2);
+            if ($base <= 0) {
+                continue;
+            }
+            $origin = SalePaymentService::normalizeCardOrigin($pay['card_origin'] ?? null) ?? 'national';
+            // Utilidad = tarifas vigentes (%, fijo, IVA/retenciones según perfil + origen).
+            $calc = $this->gatewayBreakdown($method, $base, $taxRatio, $origin);
+            $c = (float)$calc['amount'];
+            $v = (float)$calc['vat'];
+            $rate = (float)$calc['rate'];
+            $fixed = (float)$calc['fixed'];
+            if ($c <= 0) {
+                continue;
+            }
+            $lineExpense = $this->gatewayExpenseAmount($c, $v);
+            $commission += $c;
+            $vat += $v;
+            $expense += $lineExpense;
+            $groupKey = $method . '|' . $origin;
+            $byMethod[$method] = round(($byMethod[$method] ?? 0) + $lineExpense, 2);
+
+            if (!isset($grouped[$groupKey])) {
+                $grouped[$groupKey] = [
+                    'method' => $method,
+                    'card_origin' => $origin,
+                    'label' => $this->gatewayMethodLabel($method, $origin),
+                    'base' => 0.0,
+                    'rate' => $rate,
+                    'fixed' => 0.0,
+                    'fixed_unit' => $fixed,
+                    'payments' => 0,
+                    'commission' => 0.0,
+                    'vat' => 0.0,
+                    'expense' => 0.0,
+                    'detail' => '',
+                ];
+            }
+            $grouped[$groupKey]['base'] = round($grouped[$groupKey]['base'] + $base, 2);
+            $grouped[$groupKey]['fixed'] = round($grouped[$groupKey]['fixed'] + $fixed, 2);
+            $grouped[$groupKey]['fixed_unit'] = $fixed;
+            $grouped[$groupKey]['payments'] = (int)$grouped[$groupKey]['payments'] + 1;
+            $grouped[$groupKey]['commission'] = round($grouped[$groupKey]['commission'] + $c, 2);
+            $grouped[$groupKey]['vat'] = round($grouped[$groupKey]['vat'] + $v, 2);
+            $grouped[$groupKey]['expense'] = round($grouped[$groupKey]['expense'] + $lineExpense, 2);
+            $grouped[$groupKey]['rate'] = $rate;
+        }
+
+        foreach ($grouped as &$line) {
+            // En el detalle mostrar el fijo por transacción (no el acumulado).
+            $line['detail'] = $this->gatewayDetailText(
+                (float)$line['rate'],
+                (float)$line['fixed_unit'],
+                (float)$line['vat']
+            );
+            unset($line['fixed_unit'], $line['payments']);
+        }
+        unset($line);
+
+        return [
+            'commission' => round($commission, 2),
+            'vat' => round($vat, 2),
+            'expense' => round($expense, 2),
+            'by_method' => $byMethod,
+            'lines' => array_values($grouped),
+        ];
+    }
+
+    public function gatewayMethodLabel(string $method, ?string $cardOrigin = null): string
+    {
+        $profile = $this->profileForMethod($method, $cardOrigin);
+        if ($profile !== null && ($profile['label'] ?? '') !== '') {
+            return (string)$profile['label'];
+        }
+        $method = strtolower($method);
+        if (self::isDataphoneMethod($method)) {
+            return 'Datáfono · ' . PaymentMethodCatalog::label($method, $this->db);
+        }
+        if ($method === 'payment_link') {
+            return 'Link de pago';
+        }
+        return PaymentMethodCatalog::label($method, $this->db);
+    }
+
+    private function gatewayDetailText(float $rate, float $fixed, float $vat = 0.0): string
+    {
+        $parts = [];
+        if ($rate > 0) {
+            $parts[] = rtrim(rtrim(number_format($rate, 2, ',', '.'), '0'), ',') . '%';
+        }
+        if ($fixed > 0.009) {
+            $parts[] = '$ ' . number_format($fixed, 0, ',', '.') . ' fijo';
+        }
+        if ($vat > 0.009 && !$this->config()['gateway_vat_deductible']) {
+            $parts[] = 'IVA $ ' . number_format($vat, 0, ',', '.');
+        }
+        return implode(' + ', $parts);
+    }
+
+    /**
+     * Comisiones de pasarela del periodo (misma regla que saleGatewayExpense:
+     * tarifas vigentes de Contabilidad, no filas históricas).
+     *
+     * @return array{commission:float,vat:float,expense:float}
+     */
+    public function periodGatewayExpense(string $from, string $to): array
+    {
+        $empty = ['commission' => 0.0, 'vat' => 0.0, 'expense' => 0.0];
+        $range = [$from . ' 00:00:00', $to . ' 23:59:59'];
+        $methods = self::GATEWAY_METHODS;
+        $in = implode(',', array_fill(0, count($methods), '?'));
+
+        $sqlVariants = [
+            "SELECT p.id, p.amount, p.payment_method, p.card_origin, s.total, s.tax
+             FROM sale_payments p
+             INNER JOIN sales s ON s.id = p.sale_id
+             WHERE COALESCE(s.status, '') <> 'cancelled'
+               AND s.sale_date BETWEEN ? AND ?
+               AND COALESCE(p.status, 'active') = 'active'
+               AND LOWER(p.payment_method) IN ({$in})",
+            "SELECT p.id, p.amount, p.payment_method, s.total, s.tax
+             FROM sale_payments p
+             INNER JOIN sales s ON s.id = p.sale_id
+             WHERE COALESCE(s.status, '') <> 'cancelled'
+               AND s.sale_date BETWEEN ? AND ?
+               AND COALESCE(p.status, 'active') = 'active'
+               AND LOWER(p.payment_method) IN ({$in})",
+            "SELECT p.id, p.amount, p.payment_method, s.total, s.tax
+             FROM sale_payments p
+             INNER JOIN sales s ON s.id = p.sale_id
+             WHERE COALESCE(s.status, '') <> 'cancelled'
+               AND s.sale_date BETWEEN ? AND ?
+               AND LOWER(p.payment_method) IN ({$in})",
+        ];
+
+        $payments = null;
+        foreach ($sqlVariants as $sql) {
+            try {
+                $payments = $this->query($sql, array_merge($range, $methods))->fetchAll();
+                break;
+            } catch (\Throwable $e) {
+                $payments = null;
+            }
+        }
+        if ($payments === null || $payments === []) {
+            return $empty;
+        }
+
+        $commission = 0.0;
+        $vat = 0.0;
+        $expense = 0.0;
+        foreach ($payments as $pay) {
+            $method = strtolower((string)($pay['payment_method'] ?? ''));
+            $base = (float)$pay['amount'];
+            if ($base <= 0 || !in_array($method, self::GATEWAY_METHODS, true)) {
+                continue;
+            }
+            $origin = SalePaymentService::normalizeCardOrigin($pay['card_origin'] ?? null) ?? 'national';
+            $calc = $this->gatewayBreakdown($method, $base, self::saleTaxRatio($pay), $origin);
+            $c = (float)$calc['amount'];
+            $v = (float)$calc['vat'];
+            if ($c <= 0) {
+                continue;
+            }
+            $commission += $c;
+            $vat += $v;
+            $expense += $this->gatewayExpenseAmount($c, $v);
+        }
+
+        return [
+            'commission' => round($commission, 2),
+            'vat' => round($vat, 2),
+            'expense' => round($expense, 2),
+        ];
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function activePaymentsForSale(int $saleId): array
+    {
+        foreach ([
+            "SELECT id, amount, payment_method, card_origin FROM sale_payments
+             WHERE sale_id = ? AND COALESCE(status, 'active') = 'active' ORDER BY id",
+            "SELECT id, amount, payment_method FROM sale_payments
+             WHERE sale_id = ? AND COALESCE(status, 'active') = 'active' ORDER BY id",
+            'SELECT id, amount, payment_method FROM sale_payments WHERE sale_id = ? ORDER BY id',
+        ] as $sql) {
+            try {
+                return $this->query($sql, [$saleId])->fetchAll() ?: [];
+            } catch (\Throwable $e) {
+                continue;
+            }
+        }
+        return [];
+    }
+
+    /** @return array{amount:float,vat_amount:float,rate:float,fixed_fee:float}|null */
+    private function accruedGatewayForPayment(int $paymentId): ?array
+    {
+        if ($paymentId <= 0) {
+            return null;
+        }
+        $hasVat = $this->hasColumn('vat_amount');
+        $hasFixed = $this->hasColumn('fixed_fee');
+        $vatCol = $hasVat ? 'vat_amount' : '0 AS vat_amount';
+        $fixedCol = $hasFixed ? 'fixed_fee' : '0 AS fixed_fee';
+        try {
+            $row = $this->query(
+                "SELECT amount, rate, {$vatCol}, {$fixedCol}
+                 FROM sales_commissions
+                 WHERE commission_kind = 'gateway'
+                   AND sale_payment_id = ?
+                   AND status != 'cancelled'
+                 ORDER BY id DESC LIMIT 1",
+                [$paymentId]
+            )->fetch();
+        } catch (\Throwable $e) {
+            return null;
+        }
+        if (!$row || (float)$row['amount'] <= 0) {
+            return null;
+        }
+        return [
+            'amount' => (float)$row['amount'],
+            'vat_amount' => (float)($row['vat_amount'] ?? 0),
+            'rate' => (float)($row['rate'] ?? 0),
+            'fixed_fee' => (float)($row['fixed_fee'] ?? 0),
+        ];
     }
 
     private static function saleTaxRatio(array $sale): float
@@ -819,7 +1421,8 @@ class CommissionService
         }
         $method = (string)($pay['payment_method'] ?? '');
         $base = (float)$pay['amount'];
-        if ($this->gatewayCommission($method, $base)['amount'] <= 0) {
+        $origin = SalePaymentService::normalizeCardOrigin($pay['card_origin'] ?? null) ?? 'national';
+        if ($this->gatewayCommission($method, $base, $origin)['amount'] <= 0) {
             return null;
         }
         // Cobro a una pasarela por liquidar (Bold): la comisión/retención real llega con el reporte.
@@ -850,12 +1453,9 @@ class CommissionService
             'SELECT invoice_number, total, tax FROM sales WHERE id=?',
             [(int)$pay['sale_id']]
         )->fetch() ?: [];
-        $calc = $this->gatewayBreakdown($method, $base, self::saleTaxRatio($sale));
+        $calc = $this->gatewayBreakdown($method, $base, self::saleTaxRatio($sale), $origin);
 
-        $label = PaymentMethodCatalog::label($method, $this->db);
-        if (self::isDataphoneMethod($method)) {
-            $label = 'Datáfono · ' . $label;
-        }
+        $label = $this->gatewayMethodLabel($method, $origin);
         $detail = [];
         if ($calc['rate'] > 0) {
             $detail[] = rtrim(rtrim(number_format($calc['rate'], 2, ',', '.'), '0'), ',') . '%';

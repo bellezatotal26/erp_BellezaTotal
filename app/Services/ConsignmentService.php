@@ -477,6 +477,202 @@ class ConsignmentService
         }
     }
 
+    /**
+     * Importa productos consignados desde Excel (.xlsx) o CSV.
+     * Columnas: proveedor/consignante, SKU, EAN, nombre, costo, venta, IVA%, stock, notas.
+     *
+     * @return array{created:int,skipped:int,errors:list<string>,total_rows:int}
+     */
+    public function importProductsFromFile(
+        string $path,
+        string $originalName,
+        int $userId = 0,
+        int $defaultSupplierId = 0
+    ): array {
+        $matrix = SpreadsheetMatrixReader::read($path, $originalName);
+        $synonyms = [
+            'supplier' => ['proveedor', 'supplier', 'nit proveedor', 'razon social'],
+            'consignor' => ['consignante', 'consignor', 'dueno', 'tercero'],
+            'code' => ['=sku', 'codigo', 'code', 'referencia', 'ref'],
+            'barcode' => ['ean', 'barcode', 'barras', 'codigo barras', 'cod barras'],
+            'name' => ['nombre', 'producto', 'descripcion', 'name', 'item'],
+            'unit_cost' => ['costo', 'costo pactado', 'precio costo', 'unit cost', 'purchase', 'compra'],
+            'sale_price' => ['venta', 'precio venta', 'p venta', 'sale', 'pv'],
+            'tax_rate' => ['iva', 'iva %', 'tax', 'tarifa iva', 'impuesto'],
+            'initial_qty' => ['stock', 'stock inicial', 'cantidad', 'qty', 'unidades', 'inicial'],
+            'notes' => ['notas', 'nota', 'observacion', 'observaciones', 'notes'],
+        ];
+        $detected = SpreadsheetMatrixReader::detectHeader($matrix, $synonyms, ['code', 'name']);
+        if ($detected === null) {
+            throw new \RuntimeException(
+                'No se reconocieron las columnas. Use la plantilla (SKU, Nombre, Costo, Venta…) o un Excel con encabezados claros.'
+            );
+        }
+        $map = $detected['map'];
+        $start = $detected['header'] + 1;
+        $created = 0;
+        $skipped = 0;
+        $errors = [];
+        $totalRows = 0;
+        $maxRows = 500;
+        $supplierCache = [];
+
+        for ($i = $start; $i < count($matrix); $i++) {
+            if ($created + $skipped >= $maxRows) {
+                $errors[] = 'Se alcanzó el máximo de ' . $maxRows . ' filas por importación. Divida el archivo.';
+                break;
+            }
+            $row = $matrix[$i];
+            $cell = static function (string $field) use ($row, $map): string {
+                if (!isset($map[$field])) {
+                    return '';
+                }
+                return trim((string)($row[$map[$field]] ?? ''));
+            };
+            $code = $cell('code');
+            $name = $cell('name');
+            if ($code === '' && $name === '') {
+                continue;
+            }
+            $totalRows++;
+            $lineNo = $i + 1;
+
+            try {
+                $supplierId = $defaultSupplierId;
+                $consignorId = 0;
+                $supplierRaw = $cell('supplier');
+                $consignorRaw = $cell('consignor');
+                if ($supplierRaw !== '') {
+                    $supplierId = $this->resolveSupplierIdFromLabel($supplierRaw, $supplierCache);
+                } elseif ($consignorRaw !== '') {
+                    $consignorId = $this->resolveConsignorIdFromLabel($consignorRaw, $supplierCache);
+                }
+                if ($supplierId <= 0 && $consignorId <= 0) {
+                    throw new \InvalidArgumentException('Indique proveedor/consignante en la fila o elija uno por defecto');
+                }
+
+                $costRaw = $cell('unit_cost');
+                $saleRaw = $cell('sale_price');
+                $unitCost = $costRaw !== '' ? SpreadsheetMatrixReader::parseAmount($costRaw) : null;
+                $salePrice = $saleRaw !== '' ? SpreadsheetMatrixReader::parseAmount($saleRaw) : null;
+                if ($unitCost === null || $salePrice === null) {
+                    throw new \InvalidArgumentException('Costo y precio de venta son obligatorios');
+                }
+
+                $qtyRaw = $cell('initial_qty');
+                $initialQty = 0;
+                if ($qtyRaw !== '') {
+                    $qtyParsed = SpreadsheetMatrixReader::parseAmount($qtyRaw);
+                    $initialQty = $qtyParsed !== null ? (int)round($qtyParsed) : (int)$qtyRaw;
+                }
+
+                $taxRaw = $cell('tax_rate');
+                $taxRate = null;
+                if ($taxRaw !== '') {
+                    $taxParsed = SpreadsheetMatrixReader::parseAmount(str_replace('%', '', $taxRaw));
+                    $taxRate = $taxParsed !== null ? $taxParsed : null;
+                }
+
+                $payload = [
+                    'code' => $code,
+                    'barcode' => $cell('barcode'),
+                    'name' => $name,
+                    'purchase_price' => $unitCost,
+                    'sale_price' => $salePrice,
+                    'tax_rate' => $taxRate,
+                    'initial_qty' => max(0, $initialQty),
+                    'notes' => $cell('notes'),
+                    'user_id' => $userId,
+                ];
+                if ($supplierId > 0) {
+                    $payload['supplier_id'] = $supplierId;
+                } else {
+                    $payload['consignor_id'] = $consignorId;
+                }
+                $this->createProduct($payload);
+                $created++;
+            } catch (\Throwable $e) {
+                $skipped++;
+                if (count($errors) < 30) {
+                    $errors[] = 'Fila ' . $lineNo . ' (' . ($code !== '' ? $code : $name) . '): ' . $e->getMessage();
+                }
+            }
+        }
+
+        if ($totalRows === 0 && $created === 0) {
+            throw new \RuntimeException('No hay filas de productos para importar debajo del encabezado.');
+        }
+
+        return [
+            'created' => $created,
+            'skipped' => $skipped,
+            'errors' => $errors,
+            'total_rows' => $totalRows,
+        ];
+    }
+
+    /**
+     * @param array<string,int> $cache
+     */
+    private function resolveSupplierIdFromLabel(string $label, array &$cache): int
+    {
+        $key = mb_strtolower(trim($label));
+        if ($key === '') {
+            return 0;
+        }
+        if (isset($cache['s:' . $key])) {
+            return $cache['s:' . $key];
+        }
+        $stmt = $this->db->prepare(
+            "SELECT id FROM suppliers
+             WHERE status = 'active'
+               AND (
+                    LOWER(TRIM(name)) = ?
+                 OR TRIM(COALESCE(document_number,'')) = ?
+                 OR LOWER(TRIM(name)) LIKE ?
+               )
+             ORDER BY CASE WHEN LOWER(TRIM(name)) = ? THEN 0
+                           WHEN TRIM(COALESCE(document_number,'')) = ? THEN 1
+                           ELSE 2 END, id ASC
+             LIMIT 1"
+        );
+        $like = '%' . $key . '%';
+        $stmt->execute([$key, $label, $like, $key, $label]);
+        $id = (int)($stmt->fetchColumn() ?: 0);
+        $cache['s:' . $key] = $id;
+        if ($id <= 0) {
+            throw new \InvalidArgumentException('Proveedor no encontrado: ' . $label);
+        }
+        return $id;
+    }
+
+    /**
+     * @param array<string,int> $cache
+     */
+    private function resolveConsignorIdFromLabel(string $label, array &$cache): int
+    {
+        $key = mb_strtolower(trim($label));
+        if (isset($cache['c:' . $key])) {
+            return $cache['c:' . $key];
+        }
+        $stmt = $this->db->prepare(
+            "SELECT id FROM consignors
+             WHERE status = 'active'
+               AND (
+                    LOWER(TRIM(name)) = ?
+                 OR TRIM(COALESCE(document_number,'')) = ?
+               )
+             LIMIT 1"
+        );
+        $stmt->execute([$key, $label]);
+        $id = (int)($stmt->fetchColumn() ?: 0);
+        if ($id <= 0) {
+            throw new \InvalidArgumentException('Consignante no encontrado: ' . $label);
+        }
+        $cache['c:' . $key] = $id;
+        return $id;
+    }
+
     public function updateProduct(int $productId, array $data): void
     {
         $product = $this->getProduct($productId);

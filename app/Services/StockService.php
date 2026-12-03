@@ -1680,15 +1680,27 @@ class StockService
      *
      * @return array{returned:int,stock_after:int,remaining:int,movement_id:int,settled_without_stock:int,physical_out:int}
      */
+    /**
+     * @param list<array{product_id:int,quantity:int}>|null $returnLines
+     * @return array{
+     *   returned:int,stock_before:int,stock_after:int,remaining:int,movement_id:int,
+     *   settled_without_stock:int,physical_out:int,substituted:bool,
+     *   return_product_id:int,original_product_id:int,
+     *   lines:list<array{product_id:int,quantity:int,stock_after:int,label:string,physical_out:int,settled:int}>
+     * }
+     */
     public function returnLoanReceived(
         int $debtId,
         int $quantity,
-        bool $allowSettleWithoutStock = false
+        bool $allowSettleWithoutStock = false,
+        ?int $returnProductId = null,
+        ?array $returnLines = null
     ): array {
         if ($debtId <= 0 || $quantity <= 0) {
             throw new \InvalidArgumentException('Cantidad de devolución inválida');
         }
         $this->lots();
+        $this->ensureSchema();
         $ownTx = !$this->db->inTransaction();
         if ($ownTx) {
             $this->db->beginTransaction();
@@ -1715,83 +1727,217 @@ class StockService
                 throw new \RuntimeException('Este préstamo recibido ya está cerrado');
             }
 
-            $productId = (int)$debt['product_id'];
+            $originalProductId = (int)$debt['product_id'];
             $owed = (int)$debt['qty_remaining'];
             $take = min($quantity, $owed);
-            $newRemaining = $owed - $take;
-            $status = $newRemaining <= 0 ? 'closed' : 'partial';
-
-            // Candado de fila de producto: evita leer stock obsoleto frente a compras concurrentes.
-            try {
-                $stockNow = (int)$this->query(
-                    "SELECT stock FROM products WHERE id = ? LIMIT 1 FOR UPDATE",
-                    [$productId]
-                )->fetchColumn();
-            } catch (\Throwable $e) {
-                $stockNow = (int)$this->query(
-                    "SELECT stock FROM products WHERE id = ? LIMIT 1",
-                    [$productId]
-                )->fetchColumn();
+            if ($take <= 0) {
+                throw new \RuntimeException('Este préstamo recibido ya está cerrado');
             }
-            $stockBefore = $stockNow;
-            $physicalOut = min(max(0, $stockNow), $take);
-            $settleQty = $take - $physicalOut;
 
-            if ($settleQty > 0 && !$allowSettleWithoutStock) {
-                throw new \RuntimeException(
-                    'Stock insuficiente para devolver (' . $stockNow . ' disponible, necesita ' . $take . '). '
-                    . 'Si ya vendió o usó lo prestado, marque «Cerrar sin devolución física» en el formulario. '
-                    . 'Si aún tiene el producto, no debería estar en 0: revise el inventario.'
+            $qtyByProduct = [];
+            if (is_array($returnLines) && $returnLines !== []) {
+                foreach ($returnLines as $line) {
+                    if (!is_array($line)) {
+                        continue;
+                    }
+                    $pid = (int)($line['product_id'] ?? 0);
+                    $q = (int)($line['quantity'] ?? 0);
+                    if ($pid <= 0 || $q <= 0) {
+                        continue;
+                    }
+                    $qtyByProduct[$pid] = ($qtyByProduct[$pid] ?? 0) + $q;
+                }
+            } elseif ($returnProductId !== null && $returnProductId > 0) {
+                $qtyByProduct[(int)$returnProductId] = $take;
+            } else {
+                $qtyByProduct[$originalProductId] = $take;
+            }
+
+            if ($qtyByProduct === []) {
+                throw new \InvalidArgumentException('Indique al menos un producto a devolver');
+            }
+            $linesSum = array_sum($qtyByProduct);
+            if ($linesSum !== $take) {
+                throw new \InvalidArgumentException(
+                    'La suma de cantidades (' . $linesSum . ') debe ser exactamente '
+                    . $take . ' (unidades a cerrar del préstamo recibido).'
                 );
             }
 
+            $substituted = false;
+            foreach (array_keys($qtyByProduct) as $pid) {
+                if ((int)$pid !== $originalProductId) {
+                    $substituted = true;
+                    break;
+                }
+            }
+
+            $orig = $this->query(
+                "SELECT name, code FROM products WHERE id = ?",
+                [$originalProductId]
+            )->fetch() ?: [];
+            $origLabel = trim(
+                (string)(($orig['code'] ?? '') !== '' ? (($orig['code'] ?? '') . ' · ') : '')
+                . ($orig['name'] ?? ('#' . $originalProductId))
+            );
             $lender = trim((string)($debt['borrower'] ?? ''));
             $label = ProductLoan::receivedLabel((string)$debt['reason'], $this->db);
             $baseNotes = 'Devolución de préstamo recibido: ' . $label
                 . ($lender !== '' ? (' · A: ' . $lender) : '')
                 . (!empty($debt['note']) ? (' — ' . $debt['note']) : '');
 
+            $lineResults = [];
             $movementId = 0;
-            if ($physicalOut > 0) {
-                $physNotes = $baseNotes
-                    . ' · Salida física: ' . $physicalOut . ' uds'
-                    . ' · stock ' . $stockBefore . '→' . ($stockBefore - $physicalOut);
-                // Sin payment_mode loss: no capitaliza ni registra pérdida (off-balance).
-                $movementId = $this->decrease(
-                    $productId,
-                    $physicalOut,
-                    'loan_received_return',
-                    $debtId,
-                    $physNotes,
-                    null,
-                    null,
-                    null
+            $firstAltId = 0;
+            $totalPhysical = 0;
+            $totalSettled = 0;
+            $stockBeforeOrig = 0;
+            $stockAfterOrig = 0;
+
+            foreach ($qtyByProduct as $pid => $lineQty) {
+                $pid = (int)$pid;
+                $lineQty = (int)$lineQty;
+                $prod = $this->query(
+                    "SELECT id, name, code, product_type, status, COALESCE(ownership,'owned') AS ownership
+                     FROM products WHERE id = ? LIMIT 1",
+                    [$pid]
+                )->fetch();
+                if (!$prod || ($prod['status'] ?? '') !== 'active') {
+                    throw new \RuntimeException('El producto a devolver no existe o está inactivo (#' . $pid . ')');
+                }
+                if (($prod['product_type'] ?? 'product') === 'service') {
+                    throw new \RuntimeException('No puede devolver un servicio');
+                }
+                $own = (string)($prod['ownership'] ?? 'owned');
+                if ($own === ConsignmentService::OWNERSHIP_CONSIGNMENT) {
+                    throw new \RuntimeException(
+                        'No use un producto de consignación para devolver un préstamo recibido.'
+                    );
+                }
+
+                try {
+                    $stockNow = (int)$this->query(
+                        "SELECT stock FROM products WHERE id = ? LIMIT 1 FOR UPDATE",
+                        [$pid]
+                    )->fetchColumn();
+                } catch (\Throwable $e) {
+                    $stockNow = (int)$this->query(
+                        "SELECT stock FROM products WHERE id = ? LIMIT 1",
+                        [$pid]
+                    )->fetchColumn();
+                }
+                if ($pid === $originalProductId) {
+                    $stockBeforeOrig = $stockNow;
+                }
+
+                $physicalOut = min(max(0, $stockNow), $lineQty);
+                $settleQty = $lineQty - $physicalOut;
+                if ($settleQty > 0 && !$allowSettleWithoutStock) {
+                    $prodLabelShort = trim((string)($prod['name'] ?? ('#' . $pid)));
+                    throw new \RuntimeException(
+                        'Stock insuficiente en «' . $prodLabelShort . '» ('
+                        . $stockNow . ' disponible, necesita ' . $lineQty . '). '
+                        . ($substituted
+                            ? 'Ajuste cantidades o elija productos con stock.'
+                            : 'Si ya vendió o usó lo prestado, marque «Cerrar sin devolución física».')
+                    );
+                }
+
+                $prodLabel = trim(
+                    (string)(($prod['code'] ?? '') !== '' ? (($prod['code'] ?? '') . ' · ') : '')
+                    . ($prod['name'] ?? ('#' . $pid))
                 );
-            }
-            if ($settleQty > 0) {
-                $settleNotes = $baseNotes
-                    . ' · Liquidación sin stock físico: ' . $settleQty
-                    . ' uds (ya vendidas/usadas); se cierra la deuda con el prestamista';
-                $stockForSettle = (int)$this->query(
-                    "SELECT stock FROM products WHERE id = ? LIMIT 1",
-                    [$productId]
+                $lineNotes = $baseNotes;
+                if ($pid !== $originalProductId) {
+                    $lineNotes .= ' · Sustitución: prestado ' . $origLabel . ' / devolvemos ' . $prodLabel;
+                    if ($firstAltId <= 0) {
+                        $firstAltId = $pid;
+                    }
+                }
+
+                if ($physicalOut > 0) {
+                    $physNotes = $lineNotes
+                        . ' · Salida física: ' . $physicalOut . ' uds'
+                        . ' · stock ' . $stockNow . '→' . ($stockNow - $physicalOut);
+                    $movId = $this->decrease(
+                        $pid,
+                        $physicalOut,
+                        'loan_received_return',
+                        $debtId,
+                        $physNotes,
+                        null,
+                        null,
+                        null
+                    );
+                    if ($movementId <= 0) {
+                        $movementId = $movId;
+                    }
+                }
+                if ($settleQty > 0) {
+                    $settleNotes = $lineNotes
+                        . ' · Liquidación sin stock físico: ' . $settleQty
+                        . ' uds (ya vendidas/usadas); se cierra la deuda con el prestamista';
+                    $stockForSettle = (int)$this->query(
+                        "SELECT stock FROM products WHERE id = ? LIMIT 1",
+                        [$pid]
+                    )->fetchColumn();
+                    $settleId = $this->addMovement(
+                        $pid,
+                        'adjustment',
+                        $settleQty,
+                        'loan_received_settle',
+                        $debtId,
+                        $settleNotes,
+                        null,
+                        0.0,
+                        $stockForSettle
+                    );
+                    if ($movementId <= 0) {
+                        $movementId = $settleId;
+                    }
+                }
+
+                $stockAfterLine = (int)$this->query(
+                    "SELECT stock FROM products WHERE id = ?",
+                    [$pid]
                 )->fetchColumn();
-                $settleId = $this->addMovement(
-                    $productId,
-                    'adjustment',
-                    $settleQty,
-                    'loan_received_settle',
-                    $debtId,
-                    $settleNotes,
-                    null,
-                    0.0,
-                    $stockForSettle
-                );
-                if ($movementId <= 0) {
-                    $movementId = $settleId;
+                if ($physicalOut > 0 && $stockAfterLine !== ($stockNow - $physicalOut)) {
+                    throw new \RuntimeException(
+                        'La devolución no actualizó el inventario de ' . $prodLabel
+                        . ' (esperaba ' . ($stockNow - $physicalOut) . ', quedó ' . $stockAfterLine . ').'
+                    );
+                }
+                if ($pid === $originalProductId) {
+                    $stockAfterOrig = $stockAfterLine;
+                }
+
+                $totalPhysical += $physicalOut;
+                $totalSettled += $settleQty;
+                $lineResults[] = [
+                    'product_id' => $pid,
+                    'quantity' => $lineQty,
+                    'stock_after' => $stockAfterLine,
+                    'label' => $prodLabel,
+                    'physical_out' => $physicalOut,
+                    'settled' => $settleQty,
+                ];
+            }
+
+            if ($substituted && $firstAltId > 0) {
+                try {
+                    $this->query(
+                        "UPDATE product_stock_debts
+                         SET return_product_id = ?, updated_at = NOW()
+                         WHERE id = ?",
+                        [$firstAltId, $debtId]
+                    );
+                } catch (\Throwable $e) {
+                    // Columna aún no migrada
                 }
             }
 
+            $newRemaining = $owed - $take;
+            $status = $newRemaining <= 0 ? 'closed' : 'partial';
             $upd = $this->query(
                 "UPDATE product_stock_debts
                  SET qty_remaining = ?, status = ?, updated_at = NOW()
@@ -1802,20 +1948,20 @@ class StockService
                 throw new \RuntimeException('Conflicto al actualizar el préstamo recibido; reintente');
             }
 
-            // Si ya no queda deuda recibida abierta, quitar marca Prestado.
+            // Si ya no queda deuda recibida abierta del original, quitar marca Prestado.
             if ($newRemaining <= 0) {
                 try {
                     $stillOpen = (int)$this->query(
                         "SELECT COALESCE(SUM(qty_remaining),0) FROM product_stock_debts
                          WHERE product_id = ? AND status IN ('open','partial') AND qty_remaining > 0
                            AND COALESCE(source,'') = ?",
-                        [$productId, ProductLoan::SOURCE_RECEIVED]
+                        [$originalProductId, ProductLoan::SOURCE_RECEIVED]
                     )->fetchColumn();
                     if ($stillOpen <= 0) {
                         $this->query(
                             "UPDATE products SET ownership = 'owned'
                              WHERE id = ? AND COALESCE(ownership,'owned') = 'borrowed'",
-                            [$productId]
+                            [$originalProductId]
                         );
                     }
                 } catch (\Throwable $e) {
@@ -1823,14 +1969,18 @@ class StockService
                 }
             }
 
-            $stockAfter = (int)$this->query("SELECT stock FROM products WHERE id = ?", [$productId])->fetchColumn();
-
-            // Defensa: si se pidió salida física, el stock DEBE haber bajado.
-            if ($physicalOut > 0 && $stockAfter !== ($stockBefore - $physicalOut)) {
-                throw new \RuntimeException(
-                    'La devolución no actualizó el inventario correctamente '
-                    . '(esperaba ' . ($stockBefore - $physicalOut) . ', quedó ' . $stockAfter . '). Reintente.'
-                );
+            if (!$substituted) {
+                $stockAfterOrig = (int)$this->query(
+                    "SELECT stock FROM products WHERE id = ?",
+                    [$originalProductId]
+                )->fetchColumn();
+            } else {
+                // En sustitución el stock del original no se toca.
+                $stockBeforeOrig = (int)$this->query(
+                    "SELECT stock FROM products WHERE id = ?",
+                    [$originalProductId]
+                )->fetchColumn();
+                $stockAfterOrig = $stockBeforeOrig;
             }
 
             if ($ownTx && $this->db->inTransaction()) {
@@ -1839,12 +1989,16 @@ class StockService
 
             return [
                 'returned' => $take,
-                'stock_before' => $stockBefore,
-                'stock_after' => $stockAfter,
+                'stock_before' => $stockBeforeOrig,
+                'stock_after' => $stockAfterOrig,
                 'remaining' => $newRemaining,
                 'movement_id' => $movementId,
-                'settled_without_stock' => $settleQty,
-                'physical_out' => $physicalOut,
+                'settled_without_stock' => $totalSettled,
+                'physical_out' => $totalPhysical,
+                'substituted' => $substituted,
+                'return_product_id' => $firstAltId > 0 ? $firstAltId : $originalProductId,
+                'original_product_id' => $originalProductId,
+                'lines' => $lineResults,
             ];
         } catch (\Throwable $e) {
             if ($ownTx && $this->db->inTransaction()) {
@@ -3457,6 +3611,11 @@ class StockService
         if ($rt !== '' && $rid > 0) {
             return $rt . '#' . $rid;
         }
+        // Importaciones CSV anteriores al registro de lotes: agrupar por usuario + hora.
+        if ($rt === 'csv_import') {
+            $at = (string)($m['created_at'] ?? '');
+            return 'csv_import@' . (int)($m['user_id'] ?? 0) . '@' . ($at !== '' ? substr($at, 0, 13) : 'n/d');
+        }
         return 'm#' . (int)($m['id'] ?? 0);
     }
 
@@ -3642,6 +3801,21 @@ class StockService
             $line['trace_date_lines'] = self::purchaseTraceDateLines($line);
             $pageGroups[$gi]['lines'][$li] = $line;
         }
+        // Importaciones CSV: adjuntar resumen del lote (archivo, filas, sin cambio de stock, etc.).
+        $batchIds = [];
+        foreach ($pageGroups as $group) {
+            if (($group['reference_type'] ?? '') === 'csv_import' && (int)($group['reference_id'] ?? 0) > 0) {
+                $batchIds[] = (int)$group['reference_id'];
+            }
+        }
+        $batches = $batchIds !== [] ? InventoryImportLog::byIds($this->db, $batchIds) : [];
+        foreach ($pageGroups as &$group) {
+            if (($group['reference_type'] ?? '') === 'csv_import') {
+                $group['import_batch'] = $batches[(int)($group['reference_id'] ?? 0)] ?? null;
+            }
+        }
+        unset($group);
+
         foreach ($pageGroups as &$group) {
             $headLine = $group['lines'][0] ?? [];
             foreach ($group['lines'] as $line) {
@@ -3681,8 +3855,10 @@ class StockService
             } elseif ($type === 'out') {
                 $where[] = "sm.type = 'out'";
             } elseif ($type === 'adjustment') {
-                // Ajustes manuales: type=adjustment O entradas/salidas con origen adjustment
-                $where[] = "(sm.type = 'adjustment' OR sm.reference_type = 'adjustment')";
+                // Ajustes: type=adjustment, origen adjustment, o importación CSV sobre producto existente
+                // (las altas de producto por CSV no son ajustes).
+                $where[] = "(sm.type = 'adjustment' OR sm.reference_type = 'adjustment'
+                    OR (sm.reference_type = 'csv_import' AND COALESCE(sm.notes, '') NOT LIKE '%Alta de producto%'))";
             } else {
                 $where[] = 'sm.type = ?';
                 $params[] = $type;
@@ -3735,6 +3911,11 @@ class StockService
         if (!empty($filters['category_id'])) {
             $where[] = 'p.category_id = ?';
             $params[] = (int)$filters['category_id'];
+        }
+        $batchId = (int)($filters['batch_id'] ?? 0);
+        if ($batchId > 0) {
+            $where[] = "sm.reference_type = 'csv_import' AND sm.reference_id = ?";
+            $params[] = $batchId;
         }
         $whereSql = implode(' AND ', $where);
 

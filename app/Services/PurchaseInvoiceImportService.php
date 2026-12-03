@@ -2878,18 +2878,83 @@ class PurchaseInvoiceImportService
         );
     }
 
+    /**
+     * Sanea imports que ya generaron una factura/OC recibida pero quedaron en
+     * pending/processing (p. ej. fallo al liberar el claim tras receiveOrder).
+     */
+    public function healStuckConfirmedImports(): int
+    {
+        $healed = 0;
+        try {
+            // 1) Enlace directo import → OC recibida.
+            $stmt = $this->query(
+                "UPDATE purchase_invoice_imports i
+                 INNER JOIN purchase_orders po ON po.id = i.purchase_order_id
+                 SET i.status = 'confirmed',
+                     i.confirmed_at = COALESCE(i.confirmed_at, po.received_at, NOW())
+                 WHERE i.status IN ('pending', 'processing')
+                   AND po.status = 'received'"
+            );
+            $healed += max(0, (int)$stmt->rowCount());
+        } catch (\Throwable $e) {
+            // continuar con otras rutas
+        }
+        try {
+            // 2) Enlace inverso: OC.invoice_import_id (más fiable si falló purchase_order_id).
+            $stmt = $this->query(
+                "UPDATE purchase_invoice_imports i
+                 INNER JOIN purchase_orders po ON po.invoice_import_id = i.id
+                 SET i.status = 'confirmed',
+                     i.purchase_order_id = COALESCE(NULLIF(i.purchase_order_id, 0), po.id),
+                     i.confirmed_at = COALESCE(i.confirmed_at, po.received_at, NOW())
+                 WHERE i.status IN ('pending', 'processing')
+                   AND po.status = 'received'"
+            );
+            $healed += max(0, (int)$stmt->rowCount());
+        } catch (\Throwable $e) {
+            // Columna invoice_import_id aún no migrada.
+        }
+        return $healed;
+    }
+
     /** @return list<array<string,mixed>> */
     public function pendingImports(int $limit = 50): array
     {
-        $rows = $this->query(
-            "SELECT i.*, s.name supplier_name,
-                    (SELECT COUNT(*) FROM purchase_invoice_import_items it WHERE it.import_id = i.id) items_count
-             FROM purchase_invoice_imports i
-             LEFT JOIN suppliers s ON s.id = i.supplier_id
-             WHERE i.status = 'pending'
-             ORDER BY i.id DESC
-             LIMIT " . max(1, min(200, $limit))
-        )->fetchAll();
+        $this->healStuckConfirmedImports();
+
+        $limitSql = max(1, min(200, $limit));
+        // Excluye borradores ya materializados como factura recibida (enlace directo o inverso).
+        try {
+            $rows = $this->query(
+                "SELECT i.*, s.name supplier_name,
+                        (SELECT COUNT(*) FROM purchase_invoice_import_items it WHERE it.import_id = i.id) items_count
+                 FROM purchase_invoice_imports i
+                 LEFT JOIN suppliers s ON s.id = i.supplier_id
+                 WHERE i.status = 'pending'
+                   AND NOT EXISTS (
+                        SELECT 1 FROM purchase_orders po
+                        WHERE po.status = 'received'
+                          AND (
+                                po.id = i.purchase_order_id
+                             OR po.invoice_import_id = i.id
+                          )
+                   )
+                 ORDER BY i.id DESC
+                 LIMIT {$limitSql}"
+            )->fetchAll();
+        } catch (\Throwable $e) {
+            // Schema sin invoice_import_id: filtro solo por purchase_order_id.
+            $rows = $this->query(
+                "SELECT i.*, s.name supplier_name,
+                        (SELECT COUNT(*) FROM purchase_invoice_import_items it WHERE it.import_id = i.id) items_count
+                 FROM purchase_invoice_imports i
+                 LEFT JOIN suppliers s ON s.id = i.supplier_id
+                 LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id AND po.status = 'received'
+                 WHERE i.status = 'pending' AND po.id IS NULL
+                 ORDER BY i.id DESC
+                 LIMIT {$limitSql}"
+            )->fetchAll();
+        }
 
         // Misma lógica que el modal de revisión (IVA personalizado sin re-prorratear).
         foreach ($rows as &$row) {
@@ -4010,7 +4075,10 @@ class PurchaseInvoiceImportService
         }
 
         try {
-            return $this->confirmLocked($importId, $warehouseDate, $ocDisposition);
+            $result = $this->confirmLocked($importId, $warehouseDate, $ocDisposition);
+            // Red de seguridad: si la OC ya quedó recibida, el import no puede seguir pending.
+            $this->markImportConfirmedIfReceived($importId);
+            return $result;
         } catch (\Throwable $e) {
             $this->releaseImportClaim($importId);
             throw $e;
@@ -4039,42 +4107,105 @@ class PurchaseInvoiceImportService
 
     private function releaseImportClaim(int $importId): void
     {
-        try {
-            // Si el stock ya entró (OC recibida), no devolver a pending: confirmar.
-            $row = $this->query(
-                "SELECT i.status, i.purchase_order_id, po.status AS order_status
-                 FROM purchase_invoice_imports i
-                 LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id
-                 WHERE i.id = ?
-                 LIMIT 1",
-                [$importId]
-            )->fetch();
-            if (
-                $row
-                && (string)($row['status'] ?? '') === 'processing'
-                && (int)($row['purchase_order_id'] ?? 0) > 0
-                && (string)($row['order_status'] ?? '') === 'received'
-            ) {
-                $this->query(
-                    "UPDATE purchase_invoice_imports
-                     SET status = 'confirmed',
-                         confirmed_at = COALESCE(confirmed_at, NOW())
-                     WHERE id = ? AND status = 'processing'",
-                    [$importId]
-                );
-                return;
-            }
-        } catch (\Throwable $e) {
-            // continuar con liberación clásica
+        // Si ya hay OC recibida ligada (por purchase_order_id o invoice_import_id),
+        // NUNCA devolver a pending: eso dejaba la factura en «por confirmar» y en Facturas.
+        if ($this->markImportConfirmedIfReceived($importId)) {
+            return;
         }
         try {
             $this->query(
                 "UPDATE purchase_invoice_imports SET status = 'pending'
-                 WHERE id = ? AND status = 'processing' AND (purchase_order_id IS NULL OR purchase_order_id = 0)",
-                [$importId]
+                 WHERE id = ? AND status = 'processing'
+                   AND (purchase_order_id IS NULL OR purchase_order_id = 0)
+                   AND NOT EXISTS (
+                        SELECT 1 FROM purchase_orders po
+                        WHERE po.invoice_import_id = ?
+                          AND po.status = 'received'
+                   )",
+                [$importId, $importId]
             );
         } catch (\Throwable $e) {
-            // silencioso
+            // silencioso / schema viejo
+            try {
+                $this->query(
+                    "UPDATE purchase_invoice_imports SET status = 'pending'
+                     WHERE id = ? AND status = 'processing'
+                       AND (purchase_order_id IS NULL OR purchase_order_id = 0)",
+                    [$importId]
+                );
+            } catch (\Throwable $e2) {
+                // silencioso
+            }
+        }
+    }
+
+    /**
+     * Marca el import como confirmed si ya existe una OC recibida asociada.
+     */
+    private function markImportConfirmedIfReceived(int $importId): bool
+    {
+        try {
+            $row = $this->query(
+                "SELECT i.status, i.purchase_order_id,
+                        po.id AS po_id, po.status AS order_status
+                 FROM purchase_invoice_imports i
+                 LEFT JOIN purchase_orders po
+                   ON po.id = i.purchase_order_id
+                   OR po.invoice_import_id = i.id
+                 WHERE i.id = ?
+                 ORDER BY CASE WHEN po.status = 'received' THEN 0 ELSE 1 END, po.id DESC
+                 LIMIT 1",
+                [$importId]
+            )->fetch();
+            if (!$row || (string)($row['order_status'] ?? '') !== 'received') {
+                return false;
+            }
+            $poId = (int)($row['po_id'] ?? 0);
+            if ($poId <= 0) {
+                return false;
+            }
+            $this->forceImportConfirmed($importId, $poId);
+            return true;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Persistencia agresiva del estado confirmed (con reintentos ante schema parcial).
+     */
+    private function forceImportConfirmed(int $importId, int $orderId): void
+    {
+        $attempts = [
+            "UPDATE purchase_invoice_imports
+             SET status = 'confirmed', purchase_order_id = ?, confirmed_at = NOW()
+             WHERE id = ?",
+            "UPDATE purchase_invoice_imports
+             SET status = 'confirmed', purchase_order_id = ?
+             WHERE id = ?",
+            "UPDATE purchase_invoice_imports
+             SET status = 'confirmed'
+             WHERE id = ?",
+        ];
+        $last = null;
+        foreach ($attempts as $i => $sql) {
+            try {
+                $params = $i < 2 ? [$orderId, $importId] : [$importId];
+                $this->query($sql, $params);
+                // Verificar; si quedó atrapado, el heal del listado lo corrige.
+                $status = (string)$this->query(
+                    "SELECT status FROM purchase_invoice_imports WHERE id = ? LIMIT 1",
+                    [$importId]
+                )->fetchColumn();
+                if ($status === 'confirmed') {
+                    return;
+                }
+            } catch (\Throwable $e) {
+                $last = $e;
+            }
+        }
+        if ($last) {
+            error_log('forceImportConfirmed #' . $importId . ': ' . $last->getMessage());
         }
     }
 
@@ -4195,7 +4326,11 @@ class PurchaseInvoiceImportService
                 'lot_code' => (string)($item['lot_code'] ?? ''),
                 'expiry_date' => $item['expiry_date'] ?? null,
                 'barcode' => $this->normalizeBarcodeValue((string)($item['barcode'] ?? '')) ?: null,
-                'product_code' => substr(trim((string)($item['supplier_sku'] ?? '')), 0, 255) ?: null,
+                // Producto existente: el SKU que queda es el de inventario (null → lo toma de products.code).
+                // El SKU de la factura solo se usa si el producto se crea desde la línea.
+                'product_code' => !empty($item['matched_product_id'])
+                    ? null
+                    : (substr(trim((string)($item['supplier_sku'] ?? '')), 0, 255) ?: null),
             ];
 
             $this->links->link($productoId, $supplierId, array_filter([
@@ -4457,12 +4592,7 @@ class PurchaseInvoiceImportService
 
         // Confirmar apenas el stock entró: evita quedar atrapado en `processing`
         // si falla costo/contabilidad/caja después.
-        $this->query(
-            "UPDATE purchase_invoice_imports
-             SET status = 'confirmed', purchase_order_id = ?, confirmed_at = NOW()
-             WHERE id = ?",
-            [$orderId, $importId]
-        );
+        $this->forceImportConfirmed($importId, $orderId);
 
         TenantAuditService::safeLog(
             $this->db,

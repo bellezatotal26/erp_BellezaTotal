@@ -135,6 +135,7 @@ class SalePaymentService
             'reversed_at' => "ADD COLUMN reversed_at DATETIME NULL",
             'reversed_by' => "ADD COLUMN reversed_by INT UNSIGNED NULL",
             'reversed_reason' => "ADD COLUMN reversed_reason VARCHAR(255) NULL",
+            'card_origin' => "ADD COLUMN card_origin VARCHAR(20) NULL COMMENT 'national|international'",
         ];
         foreach ($adds as $col => $ddl) {
             if (!empty($have[$col])) {
@@ -153,5 +154,80 @@ class SalePaymentService
                 }
             }
         }
+    }
+
+    public function hasCardOriginColumn(): bool
+    {
+        $this->ensureReverseSchema();
+        try {
+            return !empty($this->columnMap()['card_origin']);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /** @return 'national'|'international'|null */
+    public static function normalizeCardOrigin($origin): ?string
+    {
+        $v = strtolower(trim((string)$origin));
+        if ($v === 'international' || $v === 'intl' || $v === 'internacional') {
+            return 'international';
+        }
+        if ($v === 'national' || $v === 'nacional' || $v === '') {
+            return $v === '' ? null : 'national';
+        }
+        return null;
+    }
+
+    /**
+     * Inserta un pago; incluye card_origin si la columna existe.
+     *
+     * @return int id del pago
+     */
+    public function insertPayment(
+        int $saleId,
+        float $amount,
+        string $method,
+        string $notes,
+        ?int $userId,
+        ?string $cardOrigin = null,
+        bool $useNowDate = false
+    ): int {
+        $this->ensureReverseSchema();
+        $origin = self::normalizeCardOrigin($cardOrigin);
+        $method = PaymentMethodCatalog::normalize($method);
+        if (!in_array($method, CommissionService::GATEWAY_METHODS, true)) {
+            $origin = null;
+        } elseif ($origin === null) {
+            $origin = 'national';
+        }
+
+        $hasOrigin = $this->hasCardOriginColumn();
+        if ($useNowDate && $hasOrigin) {
+            $this->query(
+                "INSERT INTO sale_payments (sale_id, amount, payment_date, payment_method, notes, user_id, card_origin)
+                 VALUES (?, ?, NOW(), ?, ?, ?, ?)",
+                [$saleId, $amount, $method, $notes, $userId, $origin]
+            );
+        } elseif ($useNowDate) {
+            $this->query(
+                "INSERT INTO sale_payments (sale_id, amount, payment_date, payment_method, notes, user_id)
+                 VALUES (?, ?, NOW(), ?, ?, ?)",
+                [$saleId, $amount, $method, $notes, $userId]
+            );
+        } elseif ($hasOrigin) {
+            $this->query(
+                "INSERT INTO sale_payments (sale_id, amount, payment_method, notes, user_id, card_origin)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                [$saleId, $amount, $method, $notes, $userId, $origin]
+            );
+        } else {
+            $this->query(
+                "INSERT INTO sale_payments (sale_id, amount, payment_method, notes, user_id)
+                 VALUES (?, ?, ?, ?, ?)",
+                [$saleId, $amount, $method, $notes, $userId]
+            );
+        }
+        return (int)$this->db->lastInsertId();
     }
 }

@@ -262,10 +262,13 @@ final class SalesPeriodSummary
     }
 
     /**
-     * Utilidad bruta del rango (misma regla que el detalle de venta):
-     * ingreso = total − domicilio; costo = líneas visibles × costo registrado (o costo del producto).
+     * Utilidad del rango (misma regla que el detalle de venta):
+     * venta − costo − comisiones pasarela − domicilio empresa.
      *
-     * @return array{revenue:float,cost:float,profit:float,margin_pct:float,items_without_cost:int}|null
+     * @return array{
+     *   revenue:float,cost:float,gateway_commission:float,delivery_company:float,
+     *   profit:float,margin_pct:float,items_without_cost:int
+     * }|null
      */
     public static function profit(\PDO $db, string $from, string $to): ?array
     {
@@ -288,6 +291,18 @@ final class SalesPeriodSummary
         }
         if ($revenue === null) {
             return null;
+        }
+
+        $deliveryCompany = 0.0;
+        try {
+            $st = $db->prepare(
+                "SELECT COALESCE(SUM(COALESCE(s.delivery_company_fee, 0)), 0)
+                 FROM sales s WHERE {$active}"
+            );
+            $st->execute($range);
+            $deliveryCompany = round(max(0.0, (float)$st->fetchColumn()), 2);
+        } catch (\Throwable $e) {
+            $deliveryCompany = 0.0;
         }
 
         $costExpr = 'COALESCE(NULLIF(si.unit_cost, 0), p.purchase_price, 0)';
@@ -321,12 +336,22 @@ final class SalesPeriodSummary
             return null;
         }
 
+        $gatewayExpense = 0.0;
+        try {
+            $gw = (new CommissionService($db))->periodGatewayExpense($from, $to);
+            $gatewayExpense = round((float)($gw['expense'] ?? 0), 2);
+        } catch (\Throwable $e) {
+            error_log('Utilidad periodo: comisión pasarela: ' . $e->getMessage());
+        }
+
         $revenue = round($revenue, 2);
         $cost = round((float)($row['cost'] ?? 0), 2);
-        $profit = round($revenue - $cost, 2);
+        $profit = round($revenue - $cost - $gatewayExpense - $deliveryCompany, 2);
         return [
             'revenue' => $revenue,
             'cost' => $cost,
+            'gateway_commission' => $gatewayExpense,
+            'delivery_company' => $deliveryCompany,
             'profit' => $profit,
             'margin_pct' => $revenue > 0.009 ? round(($profit / $revenue) * 100, 1) : 0.0,
             'items_without_cost' => (int)($row['wc'] ?? 0),

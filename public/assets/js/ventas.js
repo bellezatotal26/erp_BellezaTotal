@@ -550,6 +550,7 @@ function openPaymentModal(id, total, paid, credited, invoice) {
         }
         info += ' | Pagado: ' + ventasFmtMoney(pay) + ' | Pendiente: ' + ventasFmtMoney(bal);
         infoEl.textContent = info;
+        syncPayCardOriginVisibility();
         modal.style.zIndex = '1450';
         modal.style.display = 'flex';
         modal.setAttribute('aria-hidden', 'false');
@@ -563,6 +564,25 @@ function openPaymentModal(id, total, paid, credited, invoice) {
     }
 }
 window.openPaymentModal = openPaymentModal;
+
+function syncPayCardOriginVisibility() {
+    var wrap = document.getElementById('payCardOriginWrap');
+    var sel = document.getElementById('payMethodSelect');
+    if (!wrap) return;
+    var method = sel ? String(sel.value || '') : '';
+    var show = method === 'debit_card' || method === 'credit_card' || method === 'payment_link'
+        || method === 'card' || method === 'dataphone';
+    wrap.style.display = show ? '' : 'none';
+    if (!show) {
+        var origin = document.getElementById('payCardOrigin');
+        if (origin) origin.value = 'national';
+    }
+}
+document.addEventListener('change', function (e) {
+    if (e.target && e.target.id === 'payMethodSelect') {
+        syncPayCardOriginVisibility();
+    }
+});
 
 function openReversePaymentModal(btn) {
     try {
@@ -711,8 +731,32 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
         updateMixedSummary();
     }
 
-    function addMixedRow(method, amount) {
+    function isGatewayPayMethod(method) {
+        method = String(method || '').toLowerCase();
+        return method === 'debit_card' || method === 'credit_card' || method === 'payment_link'
+            || method === 'card' || method === 'dataphone';
+    }
+
+    function syncEditCardOriginVisibility() {
+        var wrap = document.getElementById('editPayCardOriginWrap');
+        if (!wrap) return;
+        var mixedOn = !!(mixedToggle && mixedToggle.checked);
+        var show = !mixedOn && isGatewayPayMethod(sel ? sel.value : '');
+        wrap.style.display = show ? '' : 'none';
+        if (rowsWrap) {
+            rowsWrap.querySelectorAll('.edit-pay-mixed-row').forEach(function (row) {
+                var m = row.querySelector('.edit-pay-method');
+                var oWrap = row.querySelector('.edit-pay-origin-wrap');
+                if (!oWrap) return;
+                var showRow = isGatewayPayMethod(m ? m.value : '');
+                oWrap.style.display = showRow ? '' : 'none';
+            });
+        }
+    }
+
+    function addMixedRow(method, amount, cardOrigin) {
         if (!rowsWrap) return;
+        cardOrigin = cardOrigin === 'international' ? 'international' : 'national';
         var row = document.createElement('div');
         row.className = 'edit-pay-mixed-row';
         row.style.cssText = 'display:flex;gap:8px;align-items:end;margin-bottom:8px;flex-wrap:wrap;';
@@ -721,12 +765,23 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
             '<label style="font-size:12px;">Método</label>' +
             '<select class="form-control edit-pay-method" name="payment_splits[' + rowsWrap.children.length + '][method]">' +
             optsHtml(method || 'cash') + '</select></div>' +
+            '<div class="form-group edit-pay-origin-wrap" style="width:130px;margin:0;display:none;">' +
+            '<label style="font-size:12px;">Origen</label>' +
+            '<select class="form-control edit-pay-origin" name="payment_splits[' + rowsWrap.children.length + '][card_origin]">' +
+            '<option value="national"' + (cardOrigin === 'national' ? ' selected' : '') + '>Nacional</option>' +
+            '<option value="international"' + (cardOrigin === 'international' ? ' selected' : '') + '>Internacional</option>' +
+            '</select></div>' +
             '<div class="form-group" style="width:120px;margin:0;">' +
             '<label style="font-size:12px;">Monto</label>' +
             '<input type="text" inputmode="decimal" class="form-control money-input edit-pay-amount" data-money="1" name="payment_splits[' + (rowsWrap.children.length) + '][amount]" value="' + (amount != null ? (window.SeriMoney ? SeriMoney.format(amount) : amount) : '') + '"></div>' +
             '<button type="button" class="btn btn-sm btn-danger edit-pay-remove" title="Quitar">&times;</button>';
         rowsWrap.appendChild(row);
+        var methodSel = row.querySelector('.edit-pay-method');
+        if (methodSel) {
+            methodSel.addEventListener('change', syncEditCardOriginVisibility);
+        }
         reindexMixedRows();
+        syncEditCardOriginVisibility();
         updateMixedSummary();
     }
 
@@ -735,8 +790,10 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
         Array.prototype.forEach.call(rowsWrap.children, function (row, i) {
             var m = row.querySelector('.edit-pay-method');
             var a = row.querySelector('.edit-pay-amount');
+            var o = row.querySelector('.edit-pay-origin');
             if (m) m.name = 'payment_splits[' + i + '][method]';
             if (a) a.name = 'payment_splits[' + i + '][amount]';
+            if (o) o.name = 'payment_splits[' + i + '][card_origin]';
         });
     }
 
@@ -798,12 +855,17 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
         if (rowsWrap) rowsWrap.innerHTML = '';
         if (isMixed) {
             if (!splits.length) splits = [{ method: 'cash', amount: editPayTarget }];
-            splits.forEach(function (s) { addMixedRow(s.method, s.amount); });
+            splits.forEach(function (s) { addMixedRow(s.method, s.amount, s.card_origin); });
         } else {
             var m = splits[0] ? splits[0].method : method;
             if (sel.querySelector('option[value="' + String(m).replace(/"/g, '') + '"]')) sel.value = m;
+            var originSel = document.getElementById('editPayCardOrigin');
+            if (originSel) {
+                originSel.value = (splits[0] && splits[0].card_origin === 'international') ? 'international' : 'national';
+            }
             if (window.SoftNovaCustomSelect) SoftNovaCustomSelect.bind(sel);
         }
+        syncEditCardOriginVisibility();
         modal.style.display = 'flex';
     })
     .catch(function () {
@@ -813,9 +875,14 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
         if (sel.querySelector('option[value="' + String(currentMethod || 'cash').replace(/"/g, '') + '"]')) {
             sel.value = currentMethod || 'cash';
         }
+        syncEditCardOriginVisibility();
         modal.style.display = 'flex';
     });
 
+    if (sel && !sel._originBound) {
+        sel._originBound = true;
+        sel.addEventListener('change', syncEditCardOriginVisibility);
+    }
     if (mixedToggle && !mixedToggle._bound) {
         mixedToggle._bound = true;
         mixedToggle.addEventListener('change', function () {
@@ -823,6 +890,7 @@ function openEditPaymentMethodModal(id, invoice, currentMethod) {
             if (mixedToggle.checked && rowsWrap && !rowsWrap.children.length) {
                 addMixedRow('cash', editPayTarget || '');
             }
+            syncEditCardOriginVisibility();
         });
     }
     var addBtn = document.getElementById('editPayMixedAdd');
@@ -890,11 +958,33 @@ function viewDetail(id) {
         if (pf) {
             var pfProfit = parseFloat(pf.profit) || 0;
             var pfColor = pfProfit < 0 ? '#DC2626' : '#059669';
+            var pfGw = parseFloat(pf.gateway_commission || 0) || 0;
+            var pfDelCo = parseFloat(pf.delivery_company || 0) || 0;
+            var pfLines = Array.isArray(pf.gateway_lines) ? pf.gateway_lines : [];
             h += '<div style="grid-column:1 / -1;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.25);">' +
                 '<strong>Utilidad de la venta:</strong> <span style="color:' + pfColor + ';font-weight:700;">' + moneyVal(pfProfit) + '</span>' +
-                ' <span style="color:var(--color-text-secondary);">(' + String(pf.margin_pct).replace('.', ',') + '% de margen sobre venta)</span>' +
-                '<div style="font-size:12px;color:var(--color-text-secondary);margin-top:2px;">Venta de productos ' + moneyVal(pf.revenue) +
-                ' − Costo ' + moneyVal(pf.cost) + '</div>';
+                ' <span style="color:var(--color-text-secondary);">(' + String(pf.margin_pct).replace('.', ',') + '% de margen sobre venta)</span>';
+            h += '<div style="margin-top:6px;font-size:12px;color:var(--color-text-secondary);line-height:1.45;">' +
+                '<div style="display:flex;justify-content:space-between;gap:12px;"><span>Venta de productos</span><span>' + moneyVal(pf.revenue) + '</span></div>' +
+                '<div style="display:flex;justify-content:space-between;gap:12px;"><span>− Costo</span><span>' + moneyVal(pf.cost) + '</span></div>';
+            if (pfLines.length) {
+                pfLines.forEach(function (line) {
+                    var amt = parseFloat(line.expense != null ? line.expense : line.commission) || 0;
+                    if (amt <= 0.009) return;
+                    var label = '− Comisión ' + (line.label || line.method || 'pasarela');
+                    if (line.detail) {
+                        label += ' <span style="opacity:.85;">(' + esc(String(line.detail)) + ')</span>';
+                    }
+                    h += '<div style="display:flex;justify-content:space-between;gap:12px;"><span>' + label + '</span><span>' + moneyVal(amt) + '</span></div>';
+                });
+            } else if (pfGw > 0.009) {
+                h += '<div style="display:flex;justify-content:space-between;gap:12px;"><span>− Comisiones pasarela</span><span>' + moneyVal(pfGw) + '</span></div>';
+            }
+            if (pfDelCo > 0.009) {
+                h += '<div style="display:flex;justify-content:space-between;gap:12px;"><span>− Domicilio empresa</span><span>' + moneyVal(pfDelCo) + '</span></div>';
+            }
+            h += '<div style="display:flex;justify-content:space-between;gap:12px;margin-top:2px;padding-top:4px;border-top:1px solid rgba(16,185,129,0.25);font-weight:600;color:' + pfColor + ';"><span>Utilidad</span><span>' + moneyVal(pfProfit) + '</span></div>';
+            h += '</div>';
             if (parseInt(pf.items_without_cost, 10) > 0) {
                 h += '<div style="font-size:12px;color:var(--dmc-B45309, #B45309);margin-top:2px;">' + parseInt(pf.items_without_cost, 10) +
                     ' producto(s) sin costo registrado: la utilidad puede estar sobreestimada.</div>';

@@ -106,6 +106,7 @@ $qs = fn(array $params) => htmlspecialchars('?' . http_build_query(array_filter(
     <?php endforeach; ?>
     <span style="flex:1;"></span>
     <?php if ($canCreate && $tab === 'productos'): ?>
+        <button type="button" class="btn btn-secondary neumorphic-btn" onclick="document.getElementById('modalImportProducts').style.display='flex'">Importar Excel</button>
         <button type="button" class="btn btn-primary neumorphic-btn" onclick="document.getElementById('modalProduct').style.display='flex'">+ Producto consignado</button>
     <?php endif; ?>
     <?php if ($canCreate && $tab === 'ingresos'): ?>
@@ -826,6 +827,52 @@ $traceExportHref = fn(string $format) => $base . '?' . htmlspecialchars(http_bui
 <?php endif; ?>
 
 <!-- Modales -->
+<div id="modalImportProducts" class="modal-overlay" style="display:none;">
+    <div class="modal-content neumorphic" style="max-width:560px;">
+        <div class="modal-header">
+            <h3>Importar productos consignados</h3>
+            <button type="button" class="modal-close" onclick="this.closest('.modal-overlay').style.display='none'">&times;</button>
+        </div>
+        <form method="post" action="<?php echo $base; ?>?action=importProducts" enctype="multipart/form-data">
+            <?php echo \SoftNova\Core\csrf_field(); ?>
+            <div class="modal-body" style="display:grid;gap:12px;">
+                <p style="margin:0;font-size:13px;color:var(--color-text-secondary);">
+                    Suba un Excel <strong>.xlsx</strong> o CSV con columnas: Proveedor, SKU, EAN, Nombre, Costo, Venta, IVA%, Stock, Notas.
+                    Máximo 500 filas / 5MB. Los SKU duplicados se omiten.
+                </p>
+                <div>
+                    <label>Proveedor por defecto</label>
+                    <select name="supplier_id" class="form-control">
+                        <option value="">— Usar columna Proveedor de cada fila —</option>
+                        <?php foreach ($suppliers as $s): ?>
+                            <option value="<?php echo (int)$s['id']; ?>">
+                                <?php echo htmlspecialchars($s['name']); ?>
+                                <?php if (!empty($s['document_number'])): ?>
+                                    (<?php echo htmlspecialchars((string)$s['document_number']); ?>)
+                                <?php endif; ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <p style="font-size:12px;color:var(--color-text-secondary);margin:6px 0 0;">
+                        Si el archivo no trae proveedor por fila, elija uno aquí (se crea/vincula el consignante).
+                    </p>
+                </div>
+                <div>
+                    <label>Archivo *</label>
+                    <input type="file" name="import_file" class="form-control" accept=".xlsx,.xlsm,.csv,.txt" required>
+                </div>
+                <div>
+                    <a class="btn btn-secondary btn-sm" href="<?php echo $base; ?>?action=import_template">Descargar plantilla Excel</a>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalImportProducts').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn btn-primary">Importar</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <div id="modalProduct" class="modal-overlay" style="display:none;">
     <div class="modal-content neumorphic" style="max-width:520px;">
         <div class="modal-header"><h3>Nuevo producto consignado</h3><button type="button" class="modal-close" onclick="this.closest('.modal-overlay').style.display='none'">&times;</button></div>

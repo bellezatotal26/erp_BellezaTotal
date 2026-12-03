@@ -202,6 +202,16 @@ if (!empty($_GET['dismiss_repair_report'])) {
             <p style="margin:8px 0 0;font-size:13px;line-height:1.45;">
                 <?php echo htmlspecialchars((string)$importReport['message']); ?>
             </p>
+            <?php if (isset($importReport['stock_adjusted'])): ?>
+                <p style="margin:8px 0 0;font-size:13px;">
+                    <strong><?php echo (int)$importReport['stock_adjusted']; ?></strong> con ajuste de stock (movimiento en Trazabilidad) ·
+                    <strong><?php echo (int)($importReport['unchanged_stock'] ?? 0); ?></strong> ya tenían ese stock (sin movimiento) ·
+                    <strong><?php echo (int)($importReport['data_only'] ?? 0); ?></strong> solo datos.
+                    <?php if (!empty($importReport['batch_id'])): ?>
+                        <a href="<?php echo htmlspecialchars($viewInstance->route('app/inventario') . '?action=traceability&reference_type=csv_import&batch_id=' . (int)$importReport['batch_id'] . '#importaciones-csv'); ?>">Ver detalle de la importación #<?php echo (int)$importReport['batch_id']; ?></a>
+                    <?php endif; ?>
+                </p>
+            <?php endif; ?>
             <?php if (!empty($importReport['skip_reasons']) && is_array($importReport['skip_reasons'])): ?>
                 <ul style="margin:8px 0 0 18px;padding:0;font-size:13px;">
                     <?php foreach ($importReport['skip_reasons'] as $reason => $count): ?>
@@ -1443,7 +1453,7 @@ if ($paginationTotal > 0):
                         <li>Deje <code>Stock</code> vacío si no quiere tocar existencias en un re-import de precios/datos.</li>
                         <li>SKU y EAN: columna en formato <strong>Texto</strong> en Excel (evita <code>7.70E+12</code>). Sin SKU/EAN válidos puede crear productos nuevos o no emparejar.</li>
                         <li>Tipo: <code>product</code> o <code>service</code>. Estado: <code>active</code> o <code>inactive</code>.</li>
-                        <li>Cada cambio de stock deja movimiento en Trazabilidad (<code>csv_import</code>). Ahí puede revisar y corregir.</li>
+                        <li>Cada cambio de stock deja movimiento en Trazabilidad (<code>csv_import</code>). Los productos cuyo stock ya coincide con el CSV no generan movimiento; quedan en el detalle de la importación (Trazabilidad → Importaciones CSV) y el evento general queda en Configuración → Auditoría.</li>
                         <li>Máximo 5MB. Archivos grandes (más de ~2000 filas) pueden tardar varios minutos; no cierre la ventana hasta ver el mensaje de confirmación.</li>
                         <li>Antes de subir, en Excel confirme en la última fila que exportó todas las referencias (Ctrl+Fin). Si el CSV tiene muchas menos filas que su hoja, vuelva a guardar como CSV UTF-8.</li>
                     </ul>
@@ -1451,6 +1461,11 @@ if ($paginationTotal > 0):
                 <div class="form-group">
                     <label>Archivo CSV *</label>
                     <input type="file" name="csv_file" class="form-control" accept=".csv,text/csv" required>
+                </div>
+                <div class="form-group">
+                    <label>Observación / motivo de la importación <small style="font-weight:400;color:var(--color-text-secondary);">(opcional)</small></label>
+                    <textarea name="import_note" class="form-control" rows="2" maxlength="1000" placeholder="Ej.: Corrección de nombres de productos, sin afectar stock"></textarea>
+                    <small style="color:var(--color-text-secondary);">Se guarda en Trazabilidad → Bitácora de inventario y en Configuración → Auditoría.</small>
                 </div>
             </div>
             <div class="modal-footer">

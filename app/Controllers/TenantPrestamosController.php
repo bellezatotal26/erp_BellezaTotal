@@ -299,17 +299,72 @@ class TenantPrestamosController extends TenantController
         }
         try {
             $allowSettle = (string)$this->request->post('settle_without_stock', '') === '1';
+            $debtId = (int)$this->request->post('debt_id', 0);
+            $qty = (int)$this->request->post('quantity', 0);
+            $mode = strtolower(trim((string)$this->request->post('return_mode', 'same')));
+            $returnProductId = null;
+            $returnLines = null;
+
+            if ($mode === 'different' || $mode === 'other') {
+                $ids = $this->request->post('return_line_product_id', []);
+                $qtys = $this->request->post('return_line_qty', []);
+                if (!is_array($ids)) {
+                    $ids = [];
+                }
+                if (!is_array($qtys)) {
+                    $qtys = [];
+                }
+                $returnLines = [];
+                $n = max(count($ids), count($qtys));
+                for ($i = 0; $i < $n; $i++) {
+                    $pid = (int)($ids[$i] ?? 0);
+                    $q = (int)($qtys[$i] ?? 0);
+                    if ($pid > 0 && $q > 0) {
+                        $returnLines[] = ['product_id' => $pid, 'quantity' => $q];
+                    }
+                }
+                if ($returnLines === []) {
+                    $returnProductId = (int)$this->request->post('return_product_id', 0);
+                    if ($returnProductId <= 0) {
+                        $this->respond(false, 'Agregue al menos un producto que devolverá al prestamista', '/app/prestamos');
+                        return;
+                    }
+                } else {
+                    $qty = 0;
+                    foreach ($returnLines as $line) {
+                        $qty += (int)$line['quantity'];
+                    }
+                }
+            }
+
             $result = $this->stock->returnLoanReceived(
-                (int)$this->request->post('debt_id', 0),
-                (int)$this->request->post('quantity', 0),
-                $allowSettle
+                $debtId,
+                $qty,
+                $allowSettle,
+                $returnProductId,
+                $returnLines
             );
             $settle = (int)($result['settled_without_stock'] ?? 0);
             $physical = (int)($result['physical_out'] ?? 0);
             $before = (int)($result['stock_before'] ?? 0);
             $after = (int)$result['stock_after'];
-            $deltaNote = ' Stock ' . $before . ' → ' . $after . '.';
-            if ($settle > 0 && $physical <= 0) {
+            $lines = $result['lines'] ?? [];
+            $deltaNote = ' Stock original ' . $before . ' → ' . $after . '.';
+            if (count($lines) > 1 || !empty($result['substituted'])) {
+                $parts = [];
+                foreach ($lines as $ln) {
+                    $parts[] = ((string)($ln['label'] ?? ('#' . ($ln['product_id'] ?? ''))))
+                        . ' ×' . (int)($ln['quantity'] ?? 0);
+                }
+                $msg = 'Devolución al prestamista: ' . (int)$result['returned'] . ' uds'
+                    . (!empty($result['substituted']) ? ' con producto(s) distinto(s)' : '')
+                    . (count($parts) ? (' (' . implode('; ', $parts) . ')') : '')
+                    . '.';
+                if ($physical > 0 || $settle > 0) {
+                    $msg .= ' Físicas ' . $physical . ($settle > 0 ? (' · liquidadas ' . $settle) : '') . '.';
+                }
+                $msg .= $deltaNote;
+            } elseif ($settle > 0 && $physical <= 0) {
                 $msg = 'Préstamo recibido cerrado sin devolución física (' . (int)$result['returned']
                     . ' uds ya vendidas/usadas).' . $deltaNote;
             } elseif ($settle > 0) {
